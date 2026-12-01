@@ -25,7 +25,7 @@
   <img alt="100% Rust" src="https://img.shields.io/badge/100%25-Rust-b7410e?style=flat-square&logo=rust">
   <img alt="Windows · Linux · macOS" src="https://img.shields.io/badge/Windows%20%C2%B7%20Linux%20%C2%B7%20macOS-native-ff6a1a?style=flat-square">
   <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-3a3a3a?style=flat-square">
-  <img alt="Status: early alpha" src="https://img.shields.io/badge/status-early%20alpha-d69e2e?style=flat-square">
+  <img alt="Status: beta" src="https://img.shields.io/badge/status-beta-d69e2e?style=flat-square">
   <a href="https://github.com/theoddprince/bitflare/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/theoddprince/bitflare/actions/workflows/ci.yml/badge.svg"></a>
 </p>
 
@@ -163,7 +163,7 @@
 
 ## Roadmap
 
-Bitflare is in early alpha. Every module in the sidebar works; what remains is platform support, installers and testing on more hardware.
+Bitflare is in beta (0.9). Every module works and has automated tests against a simulated drive; burning BD-R and reading discs are proven on real hardware, and the remaining write paths (CD, DVD-R, audio CD, erase, copy) and the macOS backend need testing on real drives and media before 1.0.
 
 | Module | Status |
 |---|---|
@@ -178,7 +178,7 @@ Bitflare is in early alpha. Every module in the sidebar works; what remains is p
 | Rip Audio CD (secure mode, AccurateRip, FLAC) | ✅ Available |
 | Copy Disc (1:1 data discs, audio and mixed-mode CDs) | ✅ Available |
 | macOS drive support (IOKit) | ✅ Available, untested on a Mac |
-| Installers (MSI, `.dmg`, AppImage, `.deb`) | ⏳ Planned |
+| Installers (MSI, `.dmg`, AppImage, `.deb`), remembered settings | ✅ Available |
 
 The detailed plan, with a checklist per milestone, is in [docs/MILESTONES.md](docs/MILESTONES.md).
 
@@ -219,6 +219,20 @@ bitflare-cli lock-test F:                            # check exclusive drive acc
 Drives can be given as `F:`, `F` or `\\.\F:` on Windows, and as `sr0` or `/dev/sr0` on Linux.
 
 ## Get started
+
+### Install
+
+Each [release](https://github.com/theoddprince/bitflare/releases) has installers:
+
+| OS | Download |
+|---|---|
+| **Windows 10/11** | `Bitflare-<version>-windows-x64.msi` |
+| **macOS 11+** (Apple Silicon and Intel) | `Bitflare-<version>-macos-universal.dmg`. The app is not notarized: the first time, right-click it and choose **Open**. |
+| **Linux** | `Bitflare-<version>-linux-amd64.deb`, or the portable `Bitflare-<version>-linux-x86_64.AppImage` |
+
+Bitflare remembers your last drive and choices (file system, verify, rip settings) between runs.
+
+### Build from source
 
 You need a stable Rust toolchain, 1.88 or newer, from [rustup.rs](https://rustup.rs).
 

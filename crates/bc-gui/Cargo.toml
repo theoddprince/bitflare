@@ -3,6 +3,8 @@ name = "bc-gui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Bitflare: burn, copy, rip and verify CDs, DVDs and Blu-ray discs"
 
 [[bin]]
 name = "bitflare"
@@ -17,6 +19,7 @@ bc-audio.workspace = true
 bc-meta.workspace = true
 slint = "1.18.1"
 rfd = "0.17.2"
+serde_json = "1"
 arboard = { version = "3.6.1", default-features = false }
 
 [build-dependencies]
@@ -24,3 +27,21 @@ slint-build = "1.18.1"
 
 [target."cfg(windows)".build-dependencies]
 winresource = "0.1.34"
+
+# Linux .deb, built with `cargo deb -p bc-gui --no-build` after a release build of
+# bc-gui and bc-cli (see .github/workflows/release.yml).
+[package.metadata.deb]
+name = "bitflare"
+maintainer = "Bitflare contributors"
+section = "utils"
+priority = "optional"
+depends = "$auto"
+extended-description = """A disc burning suite: data discs (UDF 2.50, ISO 9660 + Joliet), audio CDs, disc images, 1:1 copies, secure audio CD ripping with AccurateRip, and erasing rewritable media. Add your user to the cdrom group for drive access."""
+assets = [
+    ["target/release/bitflare", "usr/bin/", "755"],
+    ["target/release/bitflare-cli", "usr/bin/", "755"],
+    ["../../packaging/linux/bitflare.desktop", "usr/share/applications/", "644"],
+    ["../../assets/brand/bitflare-icon-256.png", "usr/share/icons/hicolor/256x256/apps/bitflare.png", "644"],
+    ["../../LICENSE-MIT", "usr/share/doc/bitflare/", "644"],
+    ["../../LICENSE-APACHE", "usr/share/doc/bitflare/", "644"],
+]

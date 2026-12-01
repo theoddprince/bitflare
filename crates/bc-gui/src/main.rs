@@ -2,6 +2,7 @@
 
 mod jobs;
 mod report;
+mod settings;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -85,6 +86,8 @@ struct AppState {
     /// Per-track results of the last rip, shown in the track list.
     rip_results: Vec<(u8, String)>,
     drive_name: String,
+    /// Drive to select once drives are found (from the saved settings).
+    preferred_drive: Option<String>,
     /// A disc read for copying, waiting for a blank disc.
     pending_copy: Option<Arc<bc_burn::copy::DiscCopy>>,
     /// Whether the inserted disc can be saved as an image: its size, or the reason it cannot.
@@ -201,6 +204,11 @@ fn refresh_drives(weak: Weak<AppWindow>, state: Shared) {
             {
                 let mut s = st.lock().unwrap();
                 s.drives = named.iter().map(|(d, _)| d.clone()).collect();
+                if let Some(want) = s.preferred_drive.take()
+                    && let Some(i) = s.drives.iter().position(|d| d.label == want)
+                {
+                    s.selected = i;
+                }
                 s.selected = s.selected.min(s.drives.len().saturating_sub(1));
             }
             let names: Vec<SharedString> = named.iter().map(|(_, n)| n.into()).collect();
@@ -766,7 +774,23 @@ fn add_paths(weak: Weak<AppWindow>, state: Shared, paths: Vec<PathBuf>) {
 fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
-    let state: Shared = Arc::new(Mutex::new(AppState { rip_folder: default_music_folder(), ..Default::default() }));
+    let saved = settings::Settings::load();
+    let state: Shared = Arc::new(Mutex::new(AppState {
+        rip_folder: saved.rip_folder.clone().filter(|p| p.is_dir()).unwrap_or_else(default_music_folder),
+        preferred_drive: saved.drive.clone(),
+        ..Default::default()
+    }));
+    ui.set_fs_index(saved.fs_index);
+    ui.set_burn_verify(saved.verify);
+    ui.set_burn_finalize(saved.finalize);
+    ui.set_audio_gap_index(saved.audio_gap_index);
+    ui.set_audio_cd_index(saved.audio_cd_index);
+    ui.set_rip_format_index(saved.rip_format_index);
+    ui.set_rip_mode_index(saved.rip_mode_index);
+    ui.set_rip_offset(saved.rip_offset.clone().into());
+    ui.set_rip_accuraterip(saved.rip_accuraterip);
+    ui.set_copy_verify(saved.copy_verify);
+    ui.set_copy_offset(saved.copy_offset.clone().into());
 
     {
         let (w, s) = (ui.as_weak(), state.clone());
@@ -1285,5 +1309,26 @@ fn main() -> Result<(), slint::PlatformError> {
     // start the compilation.
     let startup: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).filter(|p| p.exists()).collect();
     add_paths(ui.as_weak(), state.clone(), startup);
-    ui.run()
+    let result = ui.run();
+
+    let st = state.lock().unwrap();
+    let saved = settings::Settings {
+        drive: st.drives.get(st.selected).map(|d| d.label.clone()),
+        fs_index: ui.get_fs_index(),
+        verify: ui.get_burn_verify(),
+        finalize: ui.get_burn_finalize(),
+        audio_gap_index: ui.get_audio_gap_index(),
+        audio_cd_index: ui.get_audio_cd_index(),
+        rip_folder: Some(st.rip_folder.clone()),
+        rip_format_index: ui.get_rip_format_index(),
+        rip_mode_index: ui.get_rip_mode_index(),
+        rip_offset: ui.get_rip_offset().to_string(),
+        rip_accuraterip: ui.get_rip_accuraterip(),
+        copy_verify: ui.get_copy_verify(),
+        copy_offset: ui.get_copy_offset().to_string(),
+    };
+    if let Err(e) = saved.save() {
+        eprintln!("Could not save settings: {e}");
+    }
+    result
 }

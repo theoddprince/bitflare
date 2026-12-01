@@ -527,7 +527,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "bc-audio"
-version = "0.1.0"
+version = "0.9.0"
 dependencies = [
  "flacenc",
  "rubato",
@@ -537,7 +537,7 @@ dependencies = [
 
 [[package]]
 name = "bc-burn"
-version = "0.1.0"
+version = "0.9.0"
 dependencies = [
  "bc-audio",
  "bc-drive",
@@ -549,7 +549,7 @@ dependencies = [
 
 [[package]]
 name = "bc-cli"
-version = "0.1.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "bc-audio",
@@ -563,7 +563,7 @@ dependencies = [
 
 [[package]]
 name = "bc-drive"
-version = "0.1.0"
+version = "0.9.0"
 dependencies = [
  "bc-scsi",
  "thiserror 2.0.21",
@@ -571,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "bc-fs"
-version = "0.1.0"
+version = "0.9.0"
 dependencies = [
  "sha2",
  "thiserror 2.0.21",
@@ -579,7 +579,7 @@ dependencies = [
 
 [[package]]
 name = "bc-gui"
-version = "0.1.0"
+version = "0.9.0"
 dependencies = [
  "arboard",
  "bc-audio",
@@ -589,6 +589,7 @@ dependencies = [
  "bc-meta",
  "bc-scsi",
  "rfd",
+ "serde_json",
  "slint",
  "slint-build",
  "winresource",
@@ -596,7 +597,7 @@ dependencies = [
 
 [[package]]
 name = "bc-meta"
-version = "0.1.0"
+version = "0.9.0"
 dependencies = [
  "serde_json",
  "sha1",
@@ -606,7 +607,7 @@ dependencies = [
 
 [[package]]
 name = "bc-scsi"
-version = "0.1.0"
+version = "0.9.0"
 dependencies = [
  "libc",
  "thiserror 2.0.21",
