@@ -402,15 +402,28 @@ fn update_data_view(ui: &AppWindow, state: &Shared) {
     update_bd_view(ui, &s);
 }
 
-/// Bytes the Blu-ray will take with the chosen subtitle languages.
-fn bd_bytes(s: &AppState) -> u64 {
-    s.bd_files
-        .iter()
-        .map(|f| {
-            let langs = f.subtitles.iter().filter(|(c, _)| s.bd_langs.iter().any(|(l, _, on)| l == c && *on)).count();
-            f.estimated_bytes(langs)
-        })
-        .sum()
+/// Whether FFmpeg is already available (looked up once; it starts a process).
+fn ffmpeg_present() -> bool {
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| bc_video::ffmpeg::find().is_some())
+}
+
+/// Subtitle tracks of an episode that the ticked languages keep.
+fn bd_subs(s: &AppState, f: &bc_video::author::EpisodeInfo) -> usize {
+    f.subtitles.iter().filter(|(c, _)| s.bd_langs.iter().any(|(l, _, on)| l == c && *on)).count()
+}
+
+fn bd_capacity(ui: &AppWindow) -> u64 {
+    if ui.get_bd_media_index() == 1 { 50_050_629_632 } else { 25_025_314_816 }
+}
+
+/// Bytes the Blu-ray will take with the chosen languages, and the video bitrate (kbit/s) when
+/// some episodes are re-encoded (sized to fill the disc).
+fn bd_bytes(s: &AppState, capacity: u64) -> (u64, Option<u32>) {
+    let subs = |f: &bc_video::author::EpisodeInfo| bd_subs(s, f);
+    let kbps = bc_video::author::plan_kbps(&s.bd_files, &subs, capacity, 0);
+    let total = s.bd_files.iter().map(|f| f.estimated_bytes(bd_subs(s, f), kbps.unwrap_or(0))).sum();
+    (total, kbps)
 }
 
 fn update_bd_view(ui: &AppWindow, s: &AppState) {
@@ -421,19 +434,25 @@ fn update_bd_view(ui: &AppWindow, s: &AppState) {
             f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             format!("{}:{:02}", mins as u64 / 60, mins as u64 % 60),
             format!("{}p{}", f.height, f.fps.map(|r| format!(" {r:.3}").trim_end_matches('0').trim_end_matches('.').to_string()).unwrap_or_default()),
-            match &f.problem {
-                Some(p) => format!("Cannot use: {p}"),
-                None => format!("OK, {} subtitle languages", f.subtitles.len()),
+            match (&f.problem, &f.reencode_reason) {
+                (Some(p), _) => format!("Cannot use: {p}"),
+                (None, Some(r)) => format!("Re-encode {r} to H.264"),
+                (None, None) if !f.plan.is_native() => "OK, audio/subtitles converted".to_string(),
+                (None, None) => format!("OK, {} subtitle tracks", f.subtitles.len()),
             },
         ]
     });
     ui.set_bd_rows(table(rows));
     let langs: Vec<BdLang> = s.bd_langs.iter().map(|(_, name, on)| BdLang { name: name.into(), on: *on }).collect();
     ui.set_bd_langs(ModelRc::new(VecModel::from(langs)));
-    let cap: u64 = if ui.get_bd_media_index() == 1 { 50_050_629_632 } else { 25_025_314_816 };
-    let total = bd_bytes(s);
-    let over = total > cap;
-    ui.set_bd_size_text(format!("about {}  of  {}", human_bytes(total), human_bytes(cap)).into());
+    let cap = bd_capacity(ui);
+    let (total, kbps) = bd_bytes(s, cap);
+    let over = match kbps {
+        Some(k) => k < bc_video::ffmpeg::MIN_KBPS,
+        None => total > cap,
+    };
+    let rate = kbps.filter(|_| !over).map(|k| format!("  ·  video re-encoded at {:.1} Mbit/s", k as f64 / 1000.0)).unwrap_or_default();
+    ui.set_bd_size_text(format!("about {}  of  {}{rate}", human_bytes(total.min(cap)), human_bytes(cap)).into());
     ui.set_bd_fill((total as f64 / cap as f64) as f32);
     ui.set_bd_over(over);
     let usable = !s.bd_files.is_empty() && s.bd_files.iter().all(|f| f.problem.is_none());
@@ -447,12 +466,26 @@ fn update_bd_view(ui: &AppWindow, s: &AppState) {
         "Add the episodes, in order. File names like S01E01 sort themselves.".to_string()
     } else if !usable {
         "Some files cannot go on a Blu-ray as they are (see the list).".to_string()
+    } else if over && kbps.is_some() {
+        "Too many episodes for one disc: the video would look poor. Remove some episodes (put them on a second disc) or choose BD-50.".to_string()
     } else if over {
         "Too big for this disc. Untick some subtitle languages, remove episodes, or choose BD-50.".to_string()
     } else if !bd_in_drive {
         "Insert a blank BD-R or a formatted BD-RE to burn, or save the Blu-ray folder.".to_string()
     } else if !fits_disc {
         "The inserted disc does not have enough free space.".to_string()
+    } else if kbps.is_some_and(|k| k < 6_000) {
+        format!(
+            "Ready, but {} episodes on one disc means the video is re-encoded at only {:.1} Mbit/s (soft picture). For better quality put fewer episodes on each disc, or choose BD-50.",
+            s.bd_files.len(),
+            kbps.unwrap_or(0) as f64 / 1000.0
+        )
+    } else if s.bd_files.iter().any(|f| !f.plan.is_native()) {
+        format!(
+            "Ready to burn {} episodes. Some are converted with FFmpeg first{}.",
+            s.bd_files.len(),
+            if !ffmpeg_present() { " (Bitflare downloads it, about 200 MB, the first time)" } else { "" }
+        )
     } else {
         format!("Ready to burn {} episodes.", s.bd_files.len())
     };
@@ -494,6 +527,8 @@ fn bd_options(ui: &AppWindow, s: &AppState) -> bc_video::author::AuthorOptions {
         subtitle_languages: Some(s.bd_langs.iter().filter(|(_, _, on)| *on).map(|(c, _, _)| c.clone()).collect()),
         menu: ui.get_bd_menu(),
         title,
+        ffmpeg: None,
+        capacity: Some(bd_capacity(ui)),
     }
 }
 
@@ -789,7 +824,7 @@ fn open_burn_dialog(ui: &AppWindow, state: &Shared, kind: BurnKind) {
         let langs = st.bd_langs.iter().filter(|(_, _, on)| *on).count();
         vec![
             ("Episodes".to_string(), st.bd_files.len().to_string()),
-            ("Size".to_string(), format!("about {}", human_bytes(bd_bytes(&st)))),
+            ("Size".to_string(), format!("about {}", human_bytes(bd_bytes(&st, bd_capacity(ui)).0.min(bd_capacity(ui))))),
             ("Subtitles".to_string(), format!("{langs} languages")),
             ("Menu".to_string(), if ui.get_bd_menu() { "episode menu".to_string() } else { "none".to_string() }),
             target,

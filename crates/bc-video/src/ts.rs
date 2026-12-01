@@ -38,6 +38,7 @@ pub struct EsInfo {
 pub mod stream_type {
     pub const H264: u8 = 0x1B;
     pub const LPCM: u8 = 0x80;
+    pub const AC3: u8 = 0x81;
     pub const PG: u8 = 0x90;
     pub const IG: u8 = 0x91;
 }

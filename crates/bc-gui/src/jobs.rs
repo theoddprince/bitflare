@@ -716,6 +716,28 @@ pub fn run_bluray(
                 let _ = std::fs::remove_dir_all(out);
             }
         };
+        let mut opts = opts;
+        let needs_ffmpeg = files.iter().any(|f| bc_video::author::analyze(f).is_ok_and(|i| !i.plan.is_native()));
+        if needs_ffmpeg {
+            let path = match bc_video::ffmpeg::find() {
+                Some(p) => p,
+                None => {
+                    job.phase("Downloading FFmpeg", 0);
+                    job.log("Some episodes need converting (for example HEVC video to H.264); downloading FFmpeg once.");
+                    match bc_video::ffmpeg::download(&cancel, &mut |d, t| job.progress(d, t)) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            cleanup(&out);
+                            return job.finish(false, format!("Could not get FFmpeg: {e}"), false);
+                        }
+                    }
+                }
+            };
+            job.phase("Checking the video encoder", 0);
+            let encoder = bc_video::ffmpeg::detect_encoder(&path);
+            job.log(format!("FFmpeg: {} ({})", path.display(), encoder.label()));
+            opts.ffmpeg = Some(bc_video::ffmpeg::Ffmpeg { path, encoder });
+        }
         job.log(format!("Authoring into {}", out.display()));
         let result = bc_video::author::author(&files, &out, &opts, &cancel, &mut |p| match p {
             bc_video::author::Progress::Phase(s) => job.phase(&s, 0),

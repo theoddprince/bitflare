@@ -621,10 +621,12 @@ version = "0.10.0"
 dependencies = [
  "flate2",
  "rustybuzz",
+ "sha2",
  "symphonia",
  "thiserror 2.0.21",
  "tiny-skia 0.12.0",
  "unicode-bidi",
+ "ureq",
 ]
 
 [[package]]
