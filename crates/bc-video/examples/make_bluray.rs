@@ -12,6 +12,9 @@ fn main() {
             Some("none") => Some(vec![]),
             Some(list) => Some(list.split(',').map(String::from).collect()),
         },
+        // MENU=0 leaves the menu out.
+        menu: std::env::var("MENU").map(|v| v != "0").unwrap_or(true),
+        title: std::env::var("TITLE").unwrap_or_default(),
     };
     let r = bc_video::author::author(&eps, &out, &opts, &std::sync::atomic::AtomicBool::new(false), &mut |p| match p {
         bc_video::author::Progress::Fraction { .. } => {}

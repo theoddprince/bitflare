@@ -226,6 +226,28 @@ impl Fonts {
         pieces.iter().map(|p| p.glyphs.iter().map(|g| g.1).sum::<f32>() * self.scale(p.font, px)).sum()
     }
 
+    /// Width in pixels of one line of text at `px`.
+    pub fn text_width(&self, line: &str, px: f32) -> f32 {
+        self.line_width(&self.shape_line(line), px)
+    }
+
+    /// Outline of one line of text, centred on `center_x` with its baseline at `baseline`.
+    pub fn text_path(&self, line: &str, px: f32, center_x: f32, baseline: f32) -> Option<tiny_skia::Path> {
+        let pieces = self.shape_line(line);
+        let mut x = center_x - self.line_width(&pieces, px) / 2.0;
+        let mut path = PathBuilder::new();
+        for p in &pieces {
+            let scale = self.scale(p.font, px);
+            let face = &self.faces[p.font as usize];
+            for &(gid, adv, dx, dy) in &p.glyphs {
+                let mut o = Outline { pb: &mut path, scale, x: x + dx * scale, y: baseline - dy * scale, skew: 0.0 };
+                face.outline_glyph(rustybuzz::ttf_parser::GlyphId(gid), &mut o);
+                x += adv * scale;
+            }
+        }
+        path.finish()
+    }
+
     /// Renders a cue. Returns `None` when there is nothing to show.
     pub fn render(&self, raw: &str) -> Option<Bitmap> {
         let (lines, italic) = parse_markup(raw);

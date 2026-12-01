@@ -60,6 +60,27 @@ const SUBTITLE_LEAD: u64 = 27_000_000;
 pub struct AuthorOptions {
     /// Subtitle languages (ISO 639-2, e.g. "eng") to convert; `None` for every text track.
     pub subtitle_languages: Option<Vec<String>>,
+    /// Add an episode menu (shown at start and with the remote's Top Menu button).
+    pub menu: bool,
+    /// Title on the menu; taken from the first file's title when empty.
+    pub title: String,
+}
+
+/// A readable series title from an MKV title or file name: "A Bona Fide Killer 2026 S01E01"
+/// or "A.Bona.Fide.Killer.2026.S01E01.1080p..." become "A Bona Fide Killer".
+pub fn series_title(name: &str) -> String {
+    let words: Vec<&str> = name.split(['.', ' ', '_']).filter(|w| !w.is_empty()).collect();
+    let mut out = Vec::new();
+    for w in words {
+        let lower = w.to_ascii_lowercase();
+        let is_year = w.len() == 4 && w.chars().all(|c| c.is_ascii_digit()) && (w.starts_with("19") || w.starts_with("20"));
+        let is_episode = lower.starts_with('s') && lower[1..].chars().next().is_some_and(|c| c.is_ascii_digit()) && lower.contains('e');
+        if is_year || is_episode || lower.ends_with('p') && lower[..lower.len() - 1].chars().all(|c| c.is_ascii_digit()) && lower.len() > 1 {
+            break;
+        }
+        out.push(w);
+    }
+    if out.is_empty() { name.to_string() } else { out.join(" ") }
 }
 
 /// A rendered subtitle event: PGS segments to send at `pts` on `pid`.
@@ -446,24 +467,53 @@ pub fn author(episodes: &[PathBuf], out: &Path, opts: &AuthorOptions, cancel: &A
             marks.push(Mark { item: 0, time: t });
             t += CHAPTER_EVERY;
         }
-        let mpls = bdmv::playlist(&[PlayItem { clip: &name, in_time: clip.start, out_time: clip.end, streams: &clip.streams }], &marks);
+        let mpls = bdmv::playlist(&[PlayItem { clip: &name, in_time: clip.start, out_time: clip.end, streams: &clip.streams, still: false }], &marks);
         fs::write(bdmv_dir.join("PLAYLIST").join(format!("{name}.mpls")), mpls)?;
         results.push(result);
     }
 
     let n = episodes.len() as u32;
-    let objects: Vec<MovieObject> = (0..n)
+    // The menu is clip/playlist n + 1 and movie object n.
+    if opts.menu {
+        on(Progress::Phase("Episode menu".into()));
+        let title = if opts.title.trim().is_empty() {
+            MkvReader::open(&episodes[0])
+                .ok()
+                .and_then(|m| m.info.title.clone())
+                .map(|t| series_title(&t))
+                .unwrap_or_else(|| series_title(&episodes[0].file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()))
+        } else {
+            opts.title.trim().to_string()
+        };
+        let labels: Vec<String> = (1..=n).map(|i| format!("Episode {i}")).collect();
+        let name = format!("{:05}", n + 1);
+        let (streams, start, end) = crate::menu::write_menu_clip(
+            &title,
+            &labels,
+            &bdmv_dir.join("STREAM").join(format!("{name}.m2ts")),
+            &bdmv_dir.join("CLIPINF").join(format!("{name}.clpi")),
+        )?;
+        let mpls = bdmv::playlist(&[PlayItem { clip: &name, in_time: start, out_time: end, streams: &streams, still: true }], &[Mark { item: 0, time: start }]);
+        fs::write(bdmv_dir.join("PLAYLIST").join(format!("{name}.mpls")), mpls)?;
+        on(Progress::Log(format!("Menu \"{title}\" with {n} episode buttons")));
+    }
+    let mut objects: Vec<MovieObject> = (0..n)
         .map(|i| {
             let mut commands = vec![Command::PlayPlaylist(i + 1)];
             if i + 1 < n {
                 commands.push(Command::JumpTitle(i + 2));
+            } else if opts.menu {
+                commands.push(Command::JumpObject(n));
             }
             MovieObject { resume_intention: true, menu_call_mask: false, title_search_mask: false, commands }
         })
         .collect();
+    if opts.menu {
+        objects.push(MovieObject { resume_intention: false, menu_call_mask: true, title_search_mask: true, commands: vec![Command::PlayPlaylist(n + 1)] });
+    }
     let mobj = bdmv::movie_objects(&objects);
     let titles: Vec<IndexEntry> = (0..n).map(|i| IndexEntry { object: i as u16, interactive: false }).collect();
-    let first = IndexEntry { object: 0, interactive: false };
+    let first = if opts.menu { IndexEntry { object: n as u16, interactive: true } } else { IndexEntry { object: 0, interactive: false } };
     let index = bdmv::index(first, first, &titles);
     fs::write(bdmv_dir.join("MovieObject.bdmv"), &mobj)?;
     fs::write(bdmv_dir.join("index.bdmv"), &index)?;
@@ -478,4 +528,16 @@ pub fn author(episodes: &[PathBuf], out: &Path, opts: &AuthorOptions, cancel: &A
     }
     on(Progress::Log(format!("Blu-ray folder ready: {}", out.display())));
     Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::series_title;
+
+    #[test]
+    fn titles_from_names() {
+        assert_eq!(series_title("A Bona Fide Killer 2026 S01E01"), "A Bona Fide Killer");
+        assert_eq!(series_title("A.Bona.Fide.Killer.2026.S01E01.1080p.VIKI.WEB-DL.AAC2.0.H.264-DUSKLiGHT.mkv"), "A Bona Fide Killer");
+        assert_eq!(series_title("Some.Show.S02E10.720p.mkv"), "Some Show");
+    }
 }

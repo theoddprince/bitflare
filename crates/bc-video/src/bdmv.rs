@@ -245,6 +245,8 @@ pub struct PlayItem<'a> {
     pub in_time: u32,
     pub out_time: u32,
     pub streams: &'a [Stream],
+    /// Hold the last frame forever (menus).
+    pub still: bool,
 }
 
 fn stream_entry(w: &mut BitWriter, pid: u16) {
@@ -347,7 +349,7 @@ pub fn playlist(items: &[PlayItem], marks: &[Mark]) -> Vec<u8> {
         uo_mask(&mut w);
         w.put(1, 0); // random_access_flag
         w.zeros(7);
-        w.u8(0); // still mode
+        w.u8(if it.still { 2 } else { 0 }); // still mode: 2 = infinite
         w.u16(0);
         stn(&mut w, it.streams);
         let len = (w.len() - len_at - 2) as u16;
@@ -502,7 +504,7 @@ mod tests {
     #[test]
     fn playlist_reads_back_like_libbluray() {
         let s = streams();
-        let b = playlist(&[PlayItem { clip: "00001", in_time: 45_000, out_time: 45_000 + 45_000 * 60, streams: &s }], &[Mark { item: 0, time: 45_000 }]);
+        let b = playlist(&[PlayItem { clip: "00001", in_time: 45_000, out_time: 45_000 + 45_000 * 60, streams: &s, still: false }], &[Mark { item: 0, time: 45_000 }]);
         assert_eq!(&b[..8], b"MPLS0200");
         let list = u32_at(&b, 8) as usize;
         let mark = u32_at(&b, 12) as usize;

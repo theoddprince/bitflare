@@ -10,12 +10,13 @@ pub const PDS: u8 = 0x14;
 pub const ODS: u8 = 0x15;
 pub const PCS: u8 = 0x16;
 pub const WDS: u8 = 0x17;
+pub const ICS: u8 = 0x18;
 pub const END: u8 = 0x80;
 
 /// Largest segment payload: the length field is 16 bits.
 const MAX_SEGMENT: usize = 0xFFFF;
 
-fn segment(kind: u8, body: &[u8]) -> Vec<u8> {
+pub fn segment(kind: u8, body: &[u8]) -> Vec<u8> {
     let mut s = Vec::with_capacity(body.len() + 3);
     s.push(kind);
     s.extend((body.len() as u16).to_be_bytes());
@@ -85,7 +86,7 @@ fn wds(x: u16, y: u16, w: u16, h: u16) -> Vec<u8> {
     segment(WDS, &b)
 }
 
-fn pds(palette: &[[u8; 4]]) -> Vec<u8> {
+pub fn pds(palette: &[[u8; 4]]) -> Vec<u8> {
     let mut b = vec![0, 0]; // palette id, version
     for (i, [y, cr, cb, a]) in palette.iter().enumerate() {
         b.extend([i as u8, *y, *cr, *cb, *a]);
@@ -95,10 +96,15 @@ fn pds(palette: &[[u8; 4]]) -> Vec<u8> {
 
 /// One object, split over as many ODS segments as its size needs.
 fn ods(bmp: &Bitmap) -> Vec<Vec<u8>> {
-    let data = rle(&bmp.pixels, bmp.width as usize);
+    ods_with_id(0, bmp.width, bmp.height, &bmp.pixels)
+}
+
+/// Object `id` of `width`×`height` palette indices, as one or more ODS segments.
+pub fn ods_with_id(id: u16, width: u16, height: u16, pixels: &[u8]) -> Vec<Vec<u8>> {
+    let data = rle(pixels, width as usize);
     let mut full = Vec::with_capacity(data.len() + 4);
-    full.extend(bmp.width.to_be_bytes());
-    full.extend(bmp.height.to_be_bytes());
+    full.extend(width.to_be_bytes());
+    full.extend(height.to_be_bytes());
     full.extend(&data);
     let total = full.len() as u32;
     // First fragment: id(2) version(1) flags(1) length(3) + data; later: id version flags + data.
@@ -111,7 +117,8 @@ fn ods(bmp: &Bitmap) -> Vec<Vec<u8>> {
         let room = if first { first_room } else { next_room };
         let end = (at + room).min(full.len());
         let last = end == full.len();
-        let mut b = vec![0, 0, 0, (if first { 0x80 } else { 0 }) | (if last { 0x40 } else { 0 })];
+        let mut b = id.to_be_bytes().to_vec();
+        b.extend([0, (if first { 0x80 } else { 0 }) | (if last { 0x40 } else { 0 })]);
         if first {
             b.extend(&total.to_be_bytes()[1..]);
         }

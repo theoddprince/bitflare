@@ -75,6 +75,27 @@ impl BitWriter {
         self.bytes[at..at + 2].copy_from_slice(&v.to_be_bytes());
     }
 
+    /// Unsigned Exp-Golomb code (H.264 ue(v)).
+    pub fn ue(&mut self, v: u32) {
+        let x = v as u64 + 1;
+        let bits = 64 - x.leading_zeros();
+        self.zeros(bits - 1);
+        self.put(bits, x);
+    }
+
+    /// Signed Exp-Golomb code (H.264 se(v)).
+    pub fn se(&mut self, v: i32) {
+        self.ue(if v > 0 { (2 * v - 1) as u32 } else { (-2 * v) as u32 });
+    }
+
+    /// rbsp_trailing_bits: a stop bit, then zeros to the byte boundary.
+    pub fn trailing(&mut self) {
+        self.put(1, 1);
+        while !self.is_aligned() {
+            self.put(1, 0);
+        }
+    }
+
     pub fn into_bytes(self) -> Vec<u8> {
         assert!(self.is_aligned(), "structure ended in the middle of a byte");
         self.bytes
@@ -147,6 +168,21 @@ impl<'a> BitReader<'a> {
     }
 }
 
+/// Adds H.264 emulation-prevention bytes (00 00 0x -> 00 00 03 0x for x <= 3).
+pub fn escape_nal(rbsp: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(rbsp.len() + rbsp.len() / 64);
+    let mut zeros = 0;
+    for &b in rbsp {
+        if zeros >= 2 && b <= 3 {
+            out.push(3);
+            zeros = 0;
+        }
+        zeros = if b == 0 { zeros + 1 } else { 0 };
+        out.push(b);
+    }
+    out
+}
+
 /// MPEG-2 CRC-32 (polynomial 0x04C11DB7, no reflection), used by PAT/PMT sections.
 pub fn crc32_mpeg(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
@@ -185,6 +221,27 @@ mod tests {
         assert_eq!((r.ue(), r.ue(), r.ue(), r.ue()), (Some(0), Some(1), Some(2), Some(3)));
         let mut r = BitReader::new(&[0b0100_1100]);
         assert_eq!((r.se(), r.se()), (Some(1), Some(-1)));
+    }
+
+    #[test]
+    fn exp_golomb_round_trip() {
+        let mut w = BitWriter::new();
+        for v in [0u32, 1, 2, 3, 7, 8, 8159, 119] {
+            w.ue(v);
+        }
+        for v in [0i32, 1, -1, 5, -26] {
+            w.se(v);
+        }
+        w.trailing();
+        let b = w.into_bytes();
+        let mut r = BitReader::new(&b);
+        for v in [0u32, 1, 2, 3, 7, 8, 8159, 119] {
+            assert_eq!(r.ue(), Some(v));
+        }
+        for v in [0i32, 1, -1, 5, -26] {
+            assert_eq!(r.se(), Some(v));
+        }
+        assert_eq!(escape_nal(&[0, 0, 1, 0, 0, 0, 5]), vec![0, 0, 3, 1, 0, 0, 3, 0, 5]);
     }
 
     #[test]
