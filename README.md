@@ -226,7 +226,7 @@ Each [release](https://github.com/theoddprince/bitflare/releases) has installers
 
 | OS | Download |
 |---|---|
-| **Windows 10/11** | `Bitflare-<version>-windows-x64.msi` |
+| **Windows 10/11** | `Bitflare-<version>-windows-x64.msi`: a setup wizard (license, install folder, optional desktop shortcut). Remove it with **Uninstall Bitflare** in the Start menu, in Windows Settings, or in Bitflare's **About** dialog (click the Bitflare name at the bottom of the sidebar). |
 | **macOS 11+** (Apple Silicon and Intel) | `Bitflare-<version>-macos-universal.dmg`. The app is not notarized: the first time, right-click it and choose **Open**. |
 | **Linux** | `Bitflare-<version>-linux-amd64.deb`, or the portable `Bitflare-<version>-linux-x86_64.AppImage` |
 
