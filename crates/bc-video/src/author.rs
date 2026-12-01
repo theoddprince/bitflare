@@ -12,6 +12,8 @@ use crate::bdmv::{self, Coding, Command, IndexEntry, Mark, MovieObject, PlayItem
 use crate::h264::{self, AvcConfig};
 use crate::lpcm::{self, AacDecoder, LpcmPacker};
 use crate::mkv::{MkvReader, Track, TrackKind};
+use crate::pgs::{self, Cue};
+use crate::render::Fonts;
 use crate::ts::{self, EsInfo, M2tsWriter, stream_type};
 
 #[derive(Debug, thiserror::Error)]
@@ -50,6 +52,66 @@ const AUDIO_LEAD: u64 = 27_000_000 / 5;
 const REORDER_WINDOW: u64 = 27_000_000 * 8;
 /// Chapter spacing within an episode (45 kHz).
 const CHAPTER_EVERY: u32 = 45_000 * 300;
+/// Subtitle graphics arrive this long before they are shown (27 MHz).
+const SUBTITLE_LEAD: u64 = 27_000_000;
+
+/// What to put on the disc besides video and the first audio track.
+#[derive(Debug, Clone, Default)]
+pub struct AuthorOptions {
+    /// Subtitle languages (ISO 639-2, e.g. "eng") to convert; `None` for every text track.
+    pub subtitle_languages: Option<Vec<String>>,
+}
+
+/// A rendered subtitle event: PGS segments to send at `pts` on `pid`.
+struct SubEvent {
+    pts: u64,
+    pid: u16,
+    segments: Vec<Vec<u8>>,
+}
+
+/// Renders every cue of every selected track, in parallel, into timed PGS display sets.
+fn render_subtitles(tracks: &[(u16, Vec<Cue>)], base: i64, rate: u8, cancel: &AtomicBool) -> Result<(Vec<SubEvent>, u64)> {
+    let to_pts = |ns: i64| (base + (ns as f64 * 90_000.0 / 1e9).round() as i64).max(0) as u64;
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16);
+    let mut events = Vec::new();
+    let mut bytes = 0u64;
+    for (pid, cues) in tracks {
+        let chunk = cues.len().div_ceil(threads).max(1);
+        let rendered: Vec<Option<crate::render::Bitmap>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = cues
+                .chunks(chunk)
+                .map(|part| {
+                    scope.spawn(move || {
+                        let fonts = Fonts::new();
+                        part.iter()
+                            .map(|c| if cancel.load(Ordering::Relaxed) { None } else { fonts.render(&c.text) })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles.into_iter().flat_map(|h| h.join().expect("render thread")).collect()
+        });
+        if cancel.load(Ordering::Relaxed) {
+            return Err(AuthorError::Cancelled);
+        }
+        let mut number = 0u16;
+        for (i, (cue, bmp)) in cues.iter().zip(&rendered).enumerate() {
+            let Some(bmp) = bmp else { continue };
+            let show = pgs::show(bmp, number, rate);
+            number = number.wrapping_add(1);
+            bytes += show.iter().map(|s| s.len() as u64).sum::<u64>();
+            events.push(SubEvent { pts: to_pts(cue.start_ns), pid: *pid, segments: show });
+            // A following cue that starts before this one ends replaces it; no clear then.
+            let next_start = cues.get(i + 1).map(|n| n.start_ns);
+            if next_start.is_none_or(|n| n > cue.end_ns) {
+                events.push(SubEvent { pts: to_pts(cue.end_ns), pid: *pid, segments: pgs::clear(bmp, number, rate) });
+                number = number.wrapping_add(1);
+            }
+        }
+    }
+    events.sort_by_key(|e| e.pts);
+    Ok((events, bytes))
+}
 
 /// What one authored episode produced.
 #[derive(Debug, Clone)]
@@ -132,6 +194,7 @@ fn author_clip(
     src: &Path,
     stream_path: &Path,
     clpi_path: &Path,
+    opts: &AuthorOptions,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64),
     log: &mut dyn FnMut(String),
@@ -148,6 +211,16 @@ fn author_clip(
     }
     let fps = video.fps().ok_or_else(|| AuthorError::Unsupported("the video track does not state its frame rate".into()))?;
     let dur_ns = 1e9 / fps;
+    let wanted = |t: &Track| {
+        t.kind == TrackKind::Subtitle
+            && t.codec_id == "S_TEXT/UTF8"
+            && opts.subtitle_languages.as_ref().is_none_or(|l| l.iter().any(|x| x == &t.language))
+    };
+    let sub_tracks: Vec<Track> = m.tracks.iter().filter(|t| wanted(t)).cloned().collect();
+    for t in m.tracks.iter().filter(|t| t.kind == TrackKind::Subtitle && t.codec_id != "S_TEXT/UTF8") {
+        log(format!("note: subtitle track {} ({}) uses {}, which cannot be converted yet; skipped", t.number, t.language, t.codec_id));
+    }
+    let mut cues: Vec<Vec<Cue>> = vec![Vec::new(); sub_tracks.len()];
     let mut indices = Vec::new();
     while let Some(f) = m.next_frame()? {
         if cancel.load(Ordering::Relaxed) {
@@ -155,7 +228,13 @@ fn author_clip(
         }
         if f.track == video.number {
             indices.push((f.time_ns as f64 / dur_ns).round() as i64);
+        } else if let Some(k) = sub_tracks.iter().position(|t| t.number == f.track) {
+            let end = f.time_ns + f.duration_ns.unwrap_or(2_000_000_000) as i64;
+            cues[k].push(Cue { start_ns: f.time_ns, end_ns: end, text: String::from_utf8_lossy(&f.data).into_owned() });
         }
+    }
+    for c in &mut cues {
+        c.sort_by_key(|c| c.start_ns);
     }
     if indices.is_empty() {
         return Err(AuthorError::Unsupported("the video track has no frames".into()));
@@ -178,17 +257,39 @@ fn author_clip(
         }
     }
     let mut decoder = AacDecoder::new(&audio.codec_private, audio.sample_rate as u32)?;
-    let streams = vec![
-        Stream { pid: ts::VIDEO_PID, coding: video_coding(&video, fps)? },
+    let video_coding = video_coding(&video, fps)?;
+    let rate = match video_coding {
+        Coding::H264 { rate, .. } => rate,
+        _ => 2,
+    };
+    let mut streams = vec![
+        Stream { pid: ts::VIDEO_PID, coding: video_coding },
         Stream {
             pid: ts::AUDIO_PID,
             coding: Coding::Lpcm { format: 3, rate: 1, lang: bdmv::lang(&audio.language) },
         },
     ];
-    let es = vec![
+    let mut es = vec![
         EsInfo { pid: ts::VIDEO_PID, stream_type: stream_type::H264 },
         EsInfo { pid: ts::AUDIO_PID, stream_type: stream_type::LPCM },
     ];
+    let mut pg_tracks = Vec::new();
+    for (k, (t, c)) in sub_tracks.iter().zip(cues).enumerate() {
+        let pid = ts::PG_PID + k as u16;
+        streams.push(Stream { pid, coding: Coding::Pg { lang: bdmv::lang(&t.language) } });
+        es.push(EsInfo { pid, stream_type: stream_type::PG });
+        pg_tracks.push((pid, c));
+    }
+    let (sub_events, sub_bytes) = render_subtitles(&pg_tracks, base, rate, cancel)?;
+    if !pg_tracks.is_empty() {
+        log(format!(
+            "{} subtitle languages, {} subtitle events, {:.1} MB of PGS graphics",
+            pg_tracks.len(),
+            sub_events.len(),
+            sub_bytes as f64 / 1e6
+        ));
+    }
+    let mut sub_events = sub_events.into_iter().peekable();
     let first_dts = pts_of(min_index - delay);
     let start_ats = (first_dts * ts::SYSTEM_PER_PTS).saturating_sub(VIDEO_LEAD);
     let mut w = M2tsWriter::new(BufWriter::with_capacity(4 << 20, File::create(stream_path)?), es, start_ats, MUX_RATE);
@@ -235,6 +336,15 @@ fn author_clip(
                 seq += 1;
             }
         }
+        // Subtitle display sets join the queue once the reader has caught up with them.
+        while sub_events.peek().is_some_and(|e| (e.pts * ts::SYSTEM_PER_PTS).saturating_sub(SUBTITLE_LEAD) <= newest) {
+            let e = sub_events.next().expect("peeked");
+            let arrival = (e.pts * ts::SYSTEM_PER_PTS).saturating_sub(SUBTITLE_LEAD);
+            for segment in e.segments {
+                heap.push(Reverse(Queued { arrival, seq, pid: e.pid, stream_id: 0xBD, pts: e.pts, dts: None, intra: false, data: segment }));
+                seq += 1;
+            }
+        }
         while heap.peek().is_some_and(|Reverse(q)| q.arrival + REORDER_WINDOW < newest) {
             let Reverse(q) = heap.pop().expect("peeked");
             write(&mut w, q)?;
@@ -249,6 +359,13 @@ fn author_clip(
         let k = packer.emitted / lpcm::FRAME_SAMPLES as u64 - 1;
         let pts = start + k * lpcm::FRAME_TICKS;
         heap.push(Reverse(Queued { arrival: (pts * ts::SYSTEM_PER_PTS).saturating_sub(AUDIO_LEAD), seq, pid: ts::AUDIO_PID, stream_id: 0xBD, pts, dts: None, intra: false, data: frame }));
+    }
+    for e in sub_events {
+        let arrival = (e.pts * ts::SYSTEM_PER_PTS).saturating_sub(SUBTITLE_LEAD);
+        for segment in e.segments {
+            heap.push(Reverse(Queued { arrival, seq, pid: e.pid, stream_id: 0xBD, pts: e.pts, dts: None, intra: false, data: segment }));
+            seq += 1;
+        }
     }
     while let Some(Reverse(q)) = heap.pop() {
         write(&mut w, q)?;
@@ -284,7 +401,7 @@ fn author_clip(
 }
 
 /// Builds `out/BDMV` (and `out/CERTIFICATE`) from the episodes, in order.
-pub fn author(episodes: &[PathBuf], out: &Path, cancel: &AtomicBool, on: &mut dyn FnMut(Progress)) -> Result<Vec<ClipResult>> {
+pub fn author(episodes: &[PathBuf], out: &Path, opts: &AuthorOptions, cancel: &AtomicBool, on: &mut dyn FnMut(Progress)) -> Result<Vec<ClipResult>> {
     if episodes.is_empty() || episodes.len() > 999 {
         return Err(AuthorError::Unsupported(format!("{} episodes; 1 to 999 are possible", episodes.len())));
     }
@@ -307,6 +424,7 @@ pub fn author(episodes: &[PathBuf], out: &Path, cancel: &AtomicBool, on: &mut dy
             src,
             &bdmv_dir.join("STREAM").join(format!("{name}.m2ts")),
             &clpi,
+            opts,
             cancel,
             &mut |pos| on(Progress::Fraction { done: done_before + pos, total }),
             &mut |l| log_lines.push(l),

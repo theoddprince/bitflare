@@ -5,7 +5,15 @@ fn main() {
     let out = std::path::PathBuf::from(args.next().expect("usage: make_bluray <out> <mkv>..."));
     let eps: Vec<std::path::PathBuf> = args.map(Into::into).collect();
     let started = std::time::Instant::now();
-    let r = bc_video::author::author(&eps, &out, &std::sync::atomic::AtomicBool::new(false), &mut |p| match p {
+    // SUBS=eng,ger limits the subtitle languages; SUBS=none drops them; default: all.
+    let opts = bc_video::author::AuthorOptions {
+        subtitle_languages: match std::env::var("SUBS").ok().as_deref() {
+            None | Some("all") => None,
+            Some("none") => Some(vec![]),
+            Some(list) => Some(list.split(',').map(String::from).collect()),
+        },
+    };
+    let r = bc_video::author::author(&eps, &out, &opts, &std::sync::atomic::AtomicBool::new(false), &mut |p| match p {
         bc_video::author::Progress::Fraction { .. } => {}
         other => println!("{other:?}"),
     });

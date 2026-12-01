@@ -15,13 +15,14 @@ fn main() {
             t.codec_private.len(), t.compression
         );
     }
+    let only: Option<u64> = std::env::var("TRACK").ok().and_then(|t| t.parse().ok());
     let mut counts = std::collections::BTreeMap::new();
     let mut shown = 0;
     while let Some(f) = m.next_frame().expect("frame") {
         *counts.entry(f.track).or_insert(0u64) += 1;
-        if shown < n {
+        if shown < n && only.is_none_or(|t| t == f.track) {
             let preview: String = if m.track(f.track).is_some_and(|t| t.codec_id.starts_with("S_TEXT")) {
-                String::from_utf8_lossy(&f.data).chars().take(60).collect()
+                format!("{:?}", String::from_utf8_lossy(&f.data))
             } else {
                 f.data.iter().take(8).map(|b| format!("{b:02x}")).collect()
             };

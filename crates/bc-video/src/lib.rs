@@ -6,4 +6,6 @@ pub mod bits;
 pub mod h264;
 pub mod lpcm;
 pub mod mkv;
+pub mod pgs;
+pub mod render;
 pub mod ts;
