@@ -30,6 +30,12 @@ export component AppWindow inherits Window {
 
     in property <string> app-version: "0.1.0";
 
+    // About dialog
+    in-out property <bool> about-visible;
+    in-out property <bool> about-confirm;
+    in property <bool> can-uninstall;
+    in property <string> install-info;
+
     // Drive bar
     in property <[string]> drive-names;
     in-out property <int> drive-index: 0;
@@ -146,6 +152,8 @@ export component AppWindow inherits Window {
     in property <string> job-copy-feedback;
 
     callback refresh-drives();
+    callback open-project-page();
+    callback uninstall-app();
     callback drive-changed(int);
     callback eject();
     callback add-files();
@@ -371,29 +379,52 @@ export component AppWindow inherits Window {
                     Rectangle {
                         vertical-stretch: 1;
                     }
-                    HorizontalLayout {
-                        padding-left: 14px;
-                        spacing: 9px;
-                        VerticalLayout {
-                            alignment: center;
-                            Image {
-                                source: @image-url("assets/icon-64.png");
-                                width: 24px;
-                                height: 24px;
+                    Rectangle {
+                        height: brand.preferred-height;
+                        border-radius: 8px;
+                        background: brand-touch.has-hover ? #ffffff14 : transparent;
+                        brand-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.about-confirm = false;
+                                root.about-visible = true;
                             }
                         }
-                        VerticalLayout {
-                            alignment: center;
-                            Text {
-                                text: "Bitflare " + root.app-version;
-                                font-size: 11px;
-                                font-weight: 600;
-                                color: Theme.on-ink-2;
+                        brand := HorizontalLayout {
+                            padding: 8px;
+                            padding-left: 14px;
+                            spacing: 9px;
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    source: @image-url("assets/icon-64.png");
+                                    width: 24px;
+                                    height: 24px;
+                                }
                             }
-                            Text {
-                                text: "Disc Burning Suite";
-                                font-size: 10px;
-                                color: Theme.on-ink-3;
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: "Bitflare " + root.app-version;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: Theme.on-ink-2;
+                                }
+                                Text {
+                                    text: brand-touch.has-hover ? "About Bitflare" : "Disc Burning Suite";
+                                    font-size: 10px;
+                                    color: Theme.on-ink-3;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    source: @image-url("icons/info.svg");
+                                    width: 14px;
+                                    height: 14px;
+                                    colorize: Theme.on-ink-3;
+                                }
                             }
                         }
                     }
@@ -1390,6 +1421,124 @@ export component AppWindow inherits Window {
                     vertical-alignment: center;
                     font-size: 11px;
                     color: Theme.text-3;
+                }
+            }
+        }
+    }
+
+    // ── About ────────────────────────────────────────────────────────────────
+    if root.about-visible: Overlay {
+        Rectangle {
+            width: 520px;
+            height: about-layout.preferred-height;
+            background: Theme.surface;
+            border-radius: 14px;
+            drop-shadow-blur: 40px;
+            drop-shadow-offset-y: 10px;
+            drop-shadow-color: #00000066;
+            about-layout := VerticalLayout {
+                padding: 26px;
+                spacing: 16px;
+                HorizontalLayout {
+                    spacing: 16px;
+                    Image {
+                        source: @image-url("assets/icon-64.png");
+                        width: 56px;
+                        height: 56px;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 3px;
+                        Text {
+                            text: "Bitflare " + root.app-version;
+                            font-size: 20px;
+                            font-weight: 700;
+                            color: Theme.text;
+                        }
+                        Text {
+                            text: "Disc burning suite: burn, copy, rip and verify CDs, DVDs and Blu-ray discs.";
+                            font-size: 12px;
+                            wrap: word-wrap;
+                            color: Theme.text-2;
+                        }
+                    }
+                }
+                Rectangle {
+                    background: Theme.surface-2;
+                    border-radius: 10px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    height: about-facts.preferred-height;
+                    about-facts := VerticalLayout {
+                        padding: 14px;
+                        spacing: 8px;
+                        KeyValue {
+                            key: "Version";
+                            value: root.app-version;
+                            key-width: 90px;
+                        }
+                        KeyValue {
+                            key: "License";
+                            value: "MIT or Apache-2.0, free and open source";
+                            key-width: 90px;
+                        }
+                        KeyValue {
+                            key: "Installed";
+                            value: root.install-info;
+                            key-width: 90px;
+                        }
+                        KeyValue {
+                            key: "Icons";
+                            value: "Lucide (ISC License)";
+                            key-width: 90px;
+                        }
+                    }
+                }
+                if root.about-confirm: Banner {
+                    tone: "warn";
+                    text: "Uninstall Bitflare from this computer? Bitflare closes and the Windows uninstaller removes the program, its shortcuts and its Start menu entries. Your discs, images and ripped music are not touched.";
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    if !root.about-confirm: Button {
+                        text: "Project Page";
+                        kind: "ghost";
+                        clicked => {
+                            root.open-project-page();
+                        }
+                    }
+                    if root.can-uninstall && !root.about-confirm: Button {
+                        text: "Uninstall Bitflare…";
+                        kind: "ghost";
+                        icon: @image-url("icons/trash.svg");
+                        clicked => {
+                            root.about-confirm = true;
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+                    if root.about-confirm: Button {
+                        text: "Keep Bitflare";
+                        clicked => {
+                            root.about-confirm = false;
+                        }
+                    }
+                    if root.about-confirm: Button {
+                        text: "Uninstall";
+                        kind: "primary";
+                        icon: @image-url("icons/trash.svg");
+                        clicked => {
+                            root.uninstall-app();
+                        }
+                    }
+                    if !root.about-confirm: Button {
+                        text: "Close";
+                        kind: "primary";
+                        clicked => {
+                            root.about-visible = false;
+                        }
+                    }
                 }
             }
         }

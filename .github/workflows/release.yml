@@ -46,7 +46,11 @@ jobs:
         shell: pwsh
         run: |
           dotnet tool install --global wix --version 5.0.2
-          wix build packaging/windows/bitflare.wxs -arch x64 -d Version=${{ needs.version.outputs.version }} -o Bitflare-${{ needs.version.outputs.version }}-windows-x64.msi
+          wix extension add -g WixToolset.UI.wixext/5.0.2
+          wix extension add -g WixToolset.Util.wixext/5.0.2
+          wix build packaging/windows/bitflare.wxs -arch x64 -d Version=${{ needs.version.outputs.version }} `
+            -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext `
+            -o Bitflare-${{ needs.version.outputs.version }}-windows-x64.msi
       - uses: actions/upload-artifact@v4
         with:
           name: windows

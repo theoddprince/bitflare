@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod install;
 mod jobs;
 mod report;
 mod settings;
@@ -774,6 +775,31 @@ fn add_paths(weak: Weak<AppWindow>, state: Shared, paths: Vec<PathBuf>) {
 fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
+    let product_code = install::product_code();
+    ui.set_can_uninstall(product_code.is_some());
+    let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.display().to_string())).unwrap_or_default();
+    ui.set_install_info(
+        if product_code.is_some() { format!("with the Windows installer, in {exe}") } else { format!("portable copy, in {exe}") }.into(),
+    );
+    ui.on_open_project_page(|| install::open_url(env!("CARGO_PKG_REPOSITORY")));
+    {
+        let w = ui.as_weak();
+        ui.on_uninstall_app(move || {
+            let Some(code) = product_code.as_deref() else { return };
+            match install::start_uninstall(code) {
+                // Close so the uninstaller can remove the program files.
+                Ok(()) => {
+                    let _ = slint::quit_event_loop();
+                }
+                Err(e) => {
+                    if let Some(ui) = w.upgrade() {
+                        ui.set_about_visible(false);
+                        ui.set_status_text(format!("Could not start the uninstaller: {e}").into());
+                    }
+                }
+            }
+        });
+    }
     let saved = settings::Settings::load();
     let state: Shared = Arc::new(Mutex::new(AppState {
         rip_folder: saved.rip_folder.clone().filter(|p| p.is_dir()).unwrap_or_else(default_music_folder),

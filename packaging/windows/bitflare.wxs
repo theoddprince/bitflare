@@ -1,23 +1,35 @@
 <!--
-  Windows installer (WiX Toolset v4+). Built by .github/workflows/release.yml:
+  Windows installer (WiX Toolset v5). Built by .github/workflows/release.yml:
 
-    wix build packaging/windows/bitflare.wxs -arch x64 -d Version=1.2.3 -o Bitflare.msi
+    wix extension add -g WixToolset.UI.wixext/5.0.2
+    wix extension add -g WixToolset.Util.wixext/5.0.2
+    wix build packaging/windows/bitflare.wxs -arch x64 -d Version=1.2.3 \
+        -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext -o Bitflare.msi
 
   Paths are relative to the repository root. The UpgradeCode must never change: it is how
   Windows recognises a newer Bitflare MSI as an upgrade of an installed one.
+
+  The installer shows the standard wizard: welcome, license, install folder, progress and a
+  finish page that can start Bitflare. It records its ProductCode under
+  HKLM\SOFTWARE\Bitflare so the app's About dialog can offer "Uninstall Bitflare".
 -->
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package Name="Bitflare"
            Manufacturer="Bitflare"
            Version="$(var.Version)"
            UpgradeCode="24055C2F-710B-4F47-9CA8-3D82439D8189"
            Scope="perMachine">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Bitflare is already installed." />
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Bitflare is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
+    <!-- Apps & features entry. -->
     <Icon Id="BitflareIcon" SourceFile="crates/bc-gui/ui/assets/bitflare.ico" />
     <Property Id="ARPPRODUCTICON" Value="BitflareIcon" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/theoddprince/bitflare" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/theoddprince/bitflare/issues" />
+    <Property Id="ARPNOMODIFY" Value="1" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Bitflare" />
@@ -25,9 +37,10 @@
 
     <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
       <Component>
-        <File Source="target/release/bitflare.exe" KeyPath="yes">
-          <Shortcut Name="Bitflare"
-                    Description="Disc burning suite"
+        <File Id="BitflareExe" Source="target/release/bitflare.exe" KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut"
+                    Name="Bitflare"
+                    Description="Burn, copy, rip and verify CDs, DVDs and Blu-ray discs"
                     Directory="ProgramMenuFolder"
                     Advertise="yes"
                     Icon="BitflareIcon"
@@ -45,8 +58,78 @@
       </Component>
     </ComponentGroup>
 
+    <!-- Start menu "Uninstall Bitflare", and the ProductCode for the app's About dialog. -->
+    <ComponentGroup Id="Uninstall" Directory="ProgramMenuFolder">
+      <Component Id="UninstallShortcut">
+        <Shortcut Id="UninstallBitflare"
+                  Name="Uninstall Bitflare"
+                  Description="Remove Bitflare from this computer"
+                  Target="[System64Folder]msiexec.exe"
+                  Arguments="/x [ProductCode]" />
+        <RegistryValue Root="HKLM" Key="SOFTWARE\Bitflare" Name="ProductCode" Type="string" Value="[ProductCode]" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="SOFTWARE\Bitflare" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Desktop shortcut, only when "Create a desktop shortcut" is ticked in the wizard. -->
+    <Property Id="INSTALLDESKTOPSHORTCUT" Value="1" />
+    <ComponentGroup Id="Desktop" Directory="DesktopFolder">
+      <Component Id="DesktopShortcut" Condition="INSTALLDESKTOPSHORTCUT">
+        <Shortcut Id="DesktopBitflare"
+                  Name="Bitflare"
+                  Description="Burn, copy, rip and verify CDs, DVDs and Blu-ray discs"
+                  Target="[#BitflareExe]"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="BitflareIcon" />
+        <RegistryValue Root="HKLM" Key="SOFTWARE\Bitflare" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+    <StandardDirectory Id="DesktopFolder" />
+
     <Feature Id="Main" Title="Bitflare">
       <ComponentGroupRef Id="AppFiles" />
+      <ComponentGroupRef Id="Uninstall" />
+      <ComponentGroupRef Id="Desktop" />
     </Feature>
+
+    <!-- Setup wizard: Welcome, License, Install folder, Ready, Progress, Finish. -->
+    <WixVariable Id="WixUILicenseRtf" Value="packaging/windows/License.rtf" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Bitflare is installed. You can start it from the Start menu, and remove it with Uninstall Bitflare there, in Windows Settings, or from Bitflare's About dialog." />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch Bitflare" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WixShellExecTarget" Value="[#BitflareExe]" />
+    <CustomAction Id="LaunchBitflare" DllEntry="WixShellExec" Impersonate="yes" BinaryRef="Wix4UtilCA_X64" />
+    <UI>
+      <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+
+      <!-- Insert the Shortcuts page between "Install location" and "Ready to install". These
+           NewDialog events run after the built-in ones (higher Order), so they take effect. -->
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="ShortcutsDlg" Order="10"
+               Condition="WIXUI_INSTALLDIR_VALID = &quot;1&quot;" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="ShortcutsDlg" Order="10"
+               Condition="NOT Installed" />
+
+      <Dialog Id="ShortcutsDlg" Width="370" Height="270" Title="!(loc.InstallDirDlg_Title)">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="200" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Shortcuts" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="Choose where you want to start Bitflare from." />
+        <Control Id="DesktopCheckBox" Type="CheckBox" X="20" Y="62" Width="330" Height="18" Property="INSTALLDESKTOPSHORTCUT" CheckBoxValue="1" Text="Create a &amp;desktop shortcut" />
+        <Control Id="StartMenuNote" Type="Text" X="20" Y="88" Width="330" Height="30" NoPrefix="yes" Text="Bitflare is always added to the Start menu, together with &quot;Uninstall Bitflare&quot;." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="InstallDirDlg" />
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+          <Publish Event="NewDialog" Value="VerifyReadyDlg" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchBitflare"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" />
+    </UI>
   </Package>
 </Wix>
