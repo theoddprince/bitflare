@@ -1,4 +1,4 @@
-//! Long-running jobs (burning, image creation) shown in the progress window.
+//! Long-running jobs (burning, image creation, disc reading) shown in the progress window.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -154,20 +154,33 @@ fn build_image(job: &mut JobUi, sources: &[PathBuf], label: &str) -> Result<bc_f
     Ok(img)
 }
 
+/// What a burn job writes to disc.
+pub enum BurnSource {
+    /// Files and folders, laid out as a new UDF volume.
+    Compilation { sources: Vec<PathBuf>, label: String },
+    /// An existing image file, already opened.
+    ImageFile(bc_fs::image_file::ImageFile),
+}
+
 pub fn run_burn(
     weak: Weak<AppWindow>,
     state: Shared,
     cancel: Arc<AtomicBool>,
     dev: DevicePath,
-    sources: Vec<PathBuf>,
-    label: String,
+    source: BurnSource,
     settings: BurnSettings,
 ) {
     std::thread::spawn(move || {
         let mut job = JobUi::new(weak, state);
-        let img = match build_image(&mut job, &sources, &label) {
-            Ok(i) => i,
-            Err(e) => return job.finish(false, format!("Could not prepare the disc: {e}"), false),
+        let img = match source {
+            BurnSource::Compilation { sources, label } => match build_image(&mut job, &sources, &label) {
+                Ok(i) => i,
+                Err(e) => return job.finish(false, format!("Could not prepare the disc: {e}"), false),
+            },
+            BurnSource::ImageFile(f) => {
+                job.log(format!("{}: {} ({})", f.format.name(), f.path.display(), f.note));
+                f.image
+            }
         };
         let mut drive = match bc_drive::Drive::open(&dev.path) {
             Ok(d) => d,
@@ -261,6 +274,86 @@ pub fn run_save_image(
                 let _ = std::fs::remove_file(&out);
                 job.finish(false, format!("Could not write the image: {e}"), false);
             }
+        }
+    });
+}
+
+/// Reads the disc in `dev` into `out`, or only computes its checksum when `out` is `None`.
+pub fn run_read_disc(weak: Weak<AppWindow>, state: Shared, cancel: Arc<AtomicBool>, dev: DevicePath, out: Option<PathBuf>) {
+    std::thread::spawn(move || {
+        let mut job = JobUi::new(weak, state);
+        let mut drive = match bc_drive::Drive::open(&dev.path) {
+            Ok(d) => d,
+            Err(e) => return job.finish(false, format!("Cannot open drive {}: {e}", dev.label), false),
+        };
+        let mut sink: Box<dyn Write> = match &out {
+            Some(path) => {
+                job.log(format!("Saving to {}", path.display()));
+                match std::fs::File::create(path) {
+                    Ok(f) => Box::new(std::io::BufWriter::with_capacity(4 << 20, f)),
+                    Err(e) => return job.finish(false, format!("Cannot create {}: {e}", path.display()), false),
+                }
+            }
+            None => Box::new(std::io::sink()),
+        };
+        let result = bc_burn::read::read_disc(&mut drive, &mut sink, &cancel, &mut |e| match e {
+            Event::Phase(p) => job.phase(p.label(), 0),
+            Event::Progress { done, total } => job.progress(done * bc_fs::SECTOR, total * bc_fs::SECTOR),
+            Event::Log(l) => job.log(l),
+        });
+        drop(sink);
+        drop(drive);
+        let discard = || {
+            if let Some(p) = &out {
+                let _ = std::fs::remove_file(p);
+            }
+        };
+        match result {
+            Ok(s) => {
+                let msg = match &out {
+                    Some(p) => format!("Image saved to {}. SHA-256 {}", p.display(), s.sha256),
+                    None => format!("Disc SHA-256: {}", s.sha256),
+                };
+                job.finish(true, msg, true);
+            }
+            Err(BurnError::Cancelled) => {
+                discard();
+                job.finish(false, "Reading was cancelled.".into(), false);
+            }
+            Err(e) => {
+                discard();
+                job.log(format!("Error: {e}"));
+                job.finish(false, e.to_string(), false);
+            }
+        }
+    });
+}
+
+/// Computes the SHA-256 of the sectors an image file would put on disc.
+pub fn run_checksum_image(weak: Weak<AppWindow>, state: Shared, cancel: Arc<AtomicBool>, file: bc_fs::image_file::ImageFile) {
+    std::thread::spawn(move || {
+        let mut job = JobUi::new(weak, state);
+        job.phase("Computing SHA-256", 0);
+        job.log(file.path.display().to_string());
+        let total = file.image.bytes();
+        let mut last = Instant::now();
+        let result = bc_fs::checksum::sha256_stream(
+            file.image.reader(),
+            |done| {
+                if last.elapsed().as_millis() >= 250 || done == total {
+                    job.progress(done, total);
+                    last = Instant::now();
+                }
+            },
+            || !cancel.load(Ordering::Relaxed),
+        );
+        match result {
+            Ok(Some(hex)) => {
+                job.log(format!("SHA-256: {hex}"));
+                job.finish(true, format!("SHA-256: {hex}"), false);
+            }
+            Ok(None) => job.finish(false, "Checksum was cancelled.".into(), false),
+            Err(e) => job.finish(false, format!("Could not read the image: {e}"), false),
         }
     });
 }

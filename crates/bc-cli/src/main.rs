@@ -1,4 +1,9 @@
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
 use anyhow::{Context, Result, bail};
+use bc_burn::{BurnSettings, Event};
 use bc_drive::{Drive, MediaFamily, MediaState, Profile, TocEntry};
 use clap::{Parser, Subcommand};
 
@@ -32,6 +37,33 @@ enum Cmd {
         #[arg(required = true)]
         sources: Vec<std::path::PathBuf>,
     },
+    /// Burn an image file (.iso, or a single-track data .cue) to the inserted disc
+    BurnImage {
+        image: PathBuf,
+        /// Drive (e.g. E:, /dev/sr0). Defaults to the only drive present.
+        #[arg(long)]
+        drive: Option<String>,
+        /// Write speed as a multiple of 1x for the inserted media (e.g. 4). Default: maximum.
+        #[arg(long)]
+        speed: Option<f64>,
+        /// Skip reading the disc back after burning
+        #[arg(long)]
+        no_verify: bool,
+        /// Leave the disc appendable instead of finalizing it
+        #[arg(long)]
+        no_finalize: bool,
+    },
+    /// Read a data disc (DVD, Blu-ray, data CD) into an .iso file
+    ReadImage {
+        output: PathBuf,
+        #[arg(long)]
+        drive: Option<String>,
+    },
+    /// Print the SHA-256 of an image file, or of the disc in a drive
+    Checksum {
+        /// An image file, or a drive such as E: or /dev/sr0
+        target: String,
+    },
 }
 
 fn main() -> Result<()> {
@@ -41,6 +73,15 @@ fn main() -> Result<()> {
         Cmd::Eject { drive } => Ok(Drive::open(&resolve(drive)?)?.eject()?),
         Cmd::Load { drive } => Ok(Drive::open(&resolve(drive)?)?.load()?),
         Cmd::MakeImage { label, output, sources } => make_image(&label, &output, &sources),
+        Cmd::BurnImage {
+            image,
+            drive,
+            speed,
+            no_verify,
+            no_finalize,
+        } => burn_image(&image, &resolve(drive)?, speed, !no_verify, !no_finalize),
+        Cmd::ReadImage { output, drive } => read_image(&output, &resolve(drive)?),
+        Cmd::Checksum { target } => checksum(&target),
         Cmd::LockTest { drive } => {
             let mut d = Drive::open(&resolve(drive)?)?;
             let t = d.transport();
@@ -78,6 +119,88 @@ fn make_image(label: &str, output: &std::path::Path, sources: &[std::path::PathB
         img.directories,
         output.display()
     );
+    Ok(())
+}
+
+/// Returns the cursor to the start of the line, so progress redraws in place.
+const CR: char = '\r';
+
+/// Prints engine events to stderr, redrawing a single progress line.
+fn printer() -> impl FnMut(Event) {
+    let mut phase = String::new();
+    move |e| match e {
+        Event::Phase(p) => {
+            phase = p.label().to_string();
+            eprintln!("
+{phase}");
+        }
+        Event::Progress { done, total } => {
+            let pct = if total == 0 { 100.0 } else { done as f64 * 100.0 / total as f64 };
+            eprint!("{CR}  {phase}: {pct:5.1}%  ({done} / {total} sectors)   ");
+            let _ = std::io::stderr().flush();
+        }
+        Event::Log(l) => eprintln!("
+  {l}"),
+    }
+}
+
+fn burn_image(path: &Path, drive: &str, speed: Option<f64>, verify: bool, finalize: bool) -> Result<()> {
+    let file = bc_fs::image_file::open(path)?;
+    println!("{}: {} ({})", file.format.name(), path.display(), file.note);
+    let mut d = Drive::open(drive).with_context(|| format!("opening {drive}"))?;
+    let write_kbs = match speed {
+        None => None,
+        Some(x) => {
+            let (profile, _) = d.profiles()?;
+            let one_x = if profile.family() == MediaFamily::Bd { bc_burn::BD_1X_KBS } else { bc_burn::DVD_1X_KBS };
+            Some((x * one_x as f64).round().min(u16::MAX as f64) as u16)
+        }
+    };
+    let settings = BurnSettings { write_kbs, finalize, verify };
+    bc_burn::burn(&mut d, &file.image, &settings, &AtomicBool::new(false), &mut printer())?;
+    println!("
+Done{}.", if verify { ", verified" } else { "" });
+    Ok(())
+}
+
+fn read_image(output: &Path, drive: &str) -> Result<()> {
+    let mut d = Drive::open(drive).with_context(|| format!("opening {drive}"))?;
+    let mut out = std::io::BufWriter::with_capacity(4 << 20, std::fs::File::create(output)?);
+    let r = bc_burn::read::read_disc(&mut d, &mut out, &AtomicBool::new(false), &mut printer());
+    drop(out);
+    match r {
+        Ok(s) => {
+            println!("
+{} sectors -> {}
+SHA-256 {}", s.sectors, output.display(), s.sha256);
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(output);
+            Err(e.into())
+        }
+    }
+}
+
+fn checksum(target: &str) -> Result<()> {
+    let path = Path::new(target);
+    if path.is_file() {
+        let file = bc_fs::image_file::open(path)?;
+        let total = file.image.bytes();
+        let hex = bc_fs::checksum::sha256_stream(
+            file.image.reader(),
+            |done| eprint!("{CR}  {:5.1}%", done as f64 * 100.0 / total.max(1) as f64),
+            || true,
+        )?
+        .expect("not cancelled");
+        eprintln!();
+        println!("{hex}  {target}");
+    } else {
+        let mut d = Drive::open(target).with_context(|| format!("{target} is neither a file nor a drive"))?;
+        let s = bc_burn::read::read_disc(&mut d, &mut std::io::sink(), &AtomicBool::new(false), &mut printer())?;
+        println!("
+{}  {target} ({} sectors)", s.sha256, s.sectors);
+    }
     Ok(())
 }
 

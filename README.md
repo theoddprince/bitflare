@@ -106,6 +106,9 @@
 ### Disc images
 
 - **Save as Image** writes the exact disc layout to an `.iso` file instead of a disc. You can mount it in Windows to check it before burning, or burn it later.
+- **Burn an image** (`.iso`, or a BIN/CUE with a single data track) on the **Disc Images** page, with the same speed list, verify and finalize options as a data disc.
+- **Create an image from a disc:** reads a data DVD, Blu-ray or single-track data CD sector by sector into an `.iso`, retrying weak sectors and naming the exact sector if one cannot be read.
+- **SHA-256 checksums** of image files and of discs, so you can prove a copy is identical.
 - **Streaming:** images and burns are produced on the fly from your files. A 50 GB compilation never needs 50 GB of temporary space.
 
 ### Drive & Disc Info
@@ -141,7 +144,7 @@ Bitflare is in early alpha. The sidebar already shows every module, and the ones
 | Burn to BD-R, BD-RE, DVD+R, DVD+RW with verify | ✅ Available |
 | Save as Image (`.iso`) | ✅ Available |
 | Drive & Disc Info | ✅ Available |
-| Disc Images: create from disc, burn ISO and BIN/CUE | ⏳ Next |
+| Disc Images: burn ISO and single-track BIN/CUE, create ISO from disc, checksums | ✅ Available |
 | Erase and format rewritable media | ⏳ Next |
 | CD and DVD-R burning, ISO 9660 / Joliet | ⏳ Planned |
 | Audio CD (WAV, FLAC, MP3, CD-Text) | ⏳ Planned |
@@ -149,6 +152,8 @@ Bitflare is in early alpha. The sidebar already shows every module, and the ones
 | Copy Disc (1:1 CD, DVD, Blu-ray) | ⏳ Planned |
 | macOS drive support | ⏳ Planned |
 | Installers (MSI, `.dmg`, AppImage, `.deb`) | ⏳ Planned |
+
+The detailed plan, with a checklist per milestone, is in [docs/MILESTONES.md](docs/MILESTONES.md).
 
 ## Command line
 
@@ -163,6 +168,10 @@ bitflare "D:\Photos" "D:\Videos\trip.mp4"  # open the app with these items in th
 bitflare-cli drives                                  # list optical drives
 bitflare-cli info F:                                 # drive features, disc, speeds, burn readiness
 bitflare-cli make-image --label "Backup" out.iso D:\Docs D:\Photos   # build a UDF 2.50 image
+bitflare-cli burn-image --speed 4 backup.iso                    # burn an .iso or data .cue, then verify
+bitflare-cli read-image disc.iso                                # save a data disc as an .iso
+bitflare-cli checksum disc.iso                                  # SHA-256 of an image file...
+bitflare-cli checksum F:                                        # ...or of the disc in a drive
 bitflare-cli eject F:
 bitflare-cli lock-test F:                            # check exclusive drive access (writes nothing)
 ```

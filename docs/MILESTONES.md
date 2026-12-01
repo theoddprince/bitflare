@@ -1,0 +1,106 @@
+# Bitflare milestones
+
+What is left to build before Bitflare is complete, in the order it will be built. Each
+milestone builds on the ones before it. A milestone is done when every box is ticked,
+`cargo clippy` and `cargo test` pass on all three platforms, and the README is updated.
+
+Status: ✅ done · 🚧 in progress · ⏳ not started
+
+| # | Milestone | Version | Status |
+|---|---|---|---|
+| 1 | [Disc Images](#m1-disc-images) | 0.2.0 | ✅ |
+| 2 | [Erase and Format](#m2-erase-and-format) | 0.3.0 | 🚧 |
+| 3 | [CD and DVD-R burning, ISO 9660 / Joliet](#m3-cd-and-dvd-r-burning-iso-9660--joliet) | 0.4.0 | ⏳ |
+| 4 | [Audio CD](#m4-audio-cd) | 0.5.0 | ⏳ |
+| 5 | [Rip Audio CD](#m5-rip-audio-cd) | 0.6.0 | ⏳ |
+| 6 | [Copy Disc](#m6-copy-disc) | 0.7.0 | ⏳ |
+| 7 | [macOS drive support](#m7-macos-drive-support) | 0.8.0 | ⏳ |
+| 8 | [Installers and 1.0](#m8-installers-and-10) | 1.0.0 | ⏳ |
+
+---
+
+## M1: Disc Images
+
+Burn existing image files and turn data discs into image files. Replaces the
+"Disc Images" placeholder page.
+
+- [x] Engine: burn an `.iso` file to every supported target (BD-R, BD-RE, DVD+R, DVD+RW), streamed from the file, with verify.
+- [x] Engine: read a data disc (DVD, Blu-ray, data CD) to an `.iso` file, with retries on read errors, progress and cancel.
+- [x] Copy-protected discs are refused before reading: CSS/CPRM/AACS DVDs by their copyright structure, pressed BD-ROMs as AACS, and any sector the drive reports as protected (ASC 6Fh).
+- [x] Cue sheet parser; a BIN/CUE with a single data track (MODE1/2048 or MODE1/2352) can be burned or converted to ISO.
+- [x] SHA-256 checksum of an image file and of a disc.
+- [x] CLI: `burn-image`, `read-image`, `checksum`.
+- [x] GUI: Disc Images page with "Burn image" and "Create image from disc", using the existing burn dialog and progress window.
+- [x] Tests: image source sizing and padding, cue parsing, disc reading against the mock drive.
+
+Hardware check still to do: burn an `.iso` to a real BD-R and read a real unprotected data disc
+back. Image burning uses the same write path as data discs, which is already proven on BD-R.
+On a real drive, a pressed BD-ROM was refused as expected.
+
+Moved out: burning BIN/CUE with audio or several tracks needs raw CD writing (M3/M4).
+Browsing image contents needs an ISO 9660 reader (M3).
+
+## M2: Erase and Format
+
+Make rewritable media reusable. Replaces the "Erase Disc" placeholder page.
+
+- [ ] CDBs: BLANK (A1h), FORMAT UNIT (04h), READ FORMAT CAPACITIES (23h).
+- [ ] Quick and full erase for CD-RW and DVD-RW.
+- [ ] Format and quick-reformat for DVD+RW and BD-RE (with and without spare areas on BD-RE).
+- [ ] Progress from the drive's sense-key progress indicator.
+- [ ] The burn flow offers to format an unformatted BD-RE / DVD+RW instead of refusing it.
+- [ ] CLI: `erase`, `format`.
+- [ ] GUI: Erase Disc page showing media type and state, with a confirmation step.
+
+## M3: CD and DVD-R burning, ISO 9660 / Joliet
+
+Burn data to every common recordable disc type.
+
+- [ ] MODE SELECT(10) and the write parameters page (05h).
+- [ ] CD-R / CD-RW data burning, track-at-once and session-at-once.
+- [ ] DVD-R / DVD-RW (sequential) and DVD-R DL, disc-at-once and incremental.
+- [ ] ISO 9660 + Joliet file system builder (for CDs and maximum compatibility), selectable on the Data Disc page.
+- [ ] ISO 9660 / UDF image reader, used to browse image contents on the Disc Images page.
+- [ ] Burn BIN/CUE images with several data tracks.
+- [ ] Multi-session: append a new session to an appendable disc.
+
+## M4: Audio CD
+
+Replaces the "Audio CD" placeholder page.
+
+- [ ] Decode WAV, FLAC, MP3 and OGG; resample to 44.1 kHz / 16-bit stereo.
+- [ ] Disc-at-once raw writing (SEND CUE SHEET, 2352-byte sectors), pauses between tracks, gapless.
+- [ ] CD-Text (album, artist, titles) and ISRC.
+- [ ] Track list with reordering and total time against 74 / 80 minutes.
+- [ ] Burn audio and mixed-mode BIN/CUE images.
+
+## M5: Rip Audio CD
+
+Replaces the "Rip Audio CD" placeholder page.
+
+- [ ] READ CD with C2 error pointers; secure mode with repeated reads.
+- [ ] Drive read-offset correction; AccurateRip verification.
+- [ ] Track names from CD-Text and an online metadata service.
+- [ ] Output to FLAC or WAV with tags, plus a cue sheet and a rip log.
+
+## M6: Copy Disc
+
+Replaces the "Copy Disc" placeholder page.
+
+- [ ] Drive-to-drive copy, or through a temporary image with one drive.
+- [ ] Raw CD copy with subchannel (mixed mode, CD-Extra, pregaps, ISRC, CD-Text).
+- [ ] Sector-exact DVD and Blu-ray copy, dual layer with the original layer break.
+- [ ] Verification; protected discs refused (same check as M1).
+
+## M7: macOS drive support
+
+- [ ] IOKit backend (`SCSITaskDeviceInterface`) for enumerate, open and execute, with exclusive access.
+- [ ] CI runs the drive engine tests on macOS against the mock transport (already in place) and builds the app.
+
+## M8: Installers and 1.0
+
+- [ ] Windows MSI (WiX or cargo-wix), signed if a certificate is available.
+- [ ] macOS `.dmg`, Linux AppImage and `.deb`.
+- [ ] Release workflow that builds and attaches all installers to a GitHub release on tag.
+- [ ] Settings persisted between runs (last drive, speed, verify/finalize).
+- [ ] README and screenshots updated; status changed from alpha.
