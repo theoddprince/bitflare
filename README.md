@@ -122,7 +122,8 @@
 
 ### Blu-ray Video
 
-- **MKV episodes to a Blu-ray** that a standalone player (for example a Sony BDP-S1700) can play. The video is kept as it is (H.264, no re-encoding); AAC audio becomes PCM, and text subtitles become Blu-ray subtitles, in every language the files carry, with Arabic, Hindi and Thai shaped correctly.
+- **MKV episodes to a Blu-ray** that a standalone player (for example a Sony BDP-S1700) can play. H.264 video is kept as it is; AAC audio becomes PCM, AC3 audio and PGS subtitles are copied, and text subtitles become Blu-ray subtitles, in every language the files carry, with Arabic, Hindi and Thai shaped correctly.
+- **HEVC, AV1, VP9 and 10-bit video are re-encoded** to Blu-ray H.264 with FFmpeg, on the graphics card when there is one (NVIDIA, Intel, AMD; otherwise the CPU), at a bitrate that fills the disc. DTS, E-AC3, Opus and FLAC audio become AC3, ASS subtitles become text. On Windows, Bitflare downloads a checksum-verified FFmpeg the first time it is needed.
 - **Episode menu** with a button per episode; each episode plays on into the next, and chapters every 5 minutes let you skip.
 - **Pick the subtitle languages** and see the size against a BD-25 or BD-50 before you start. **Save Blu-ray Folder** to try it in VLC first, or **Burn Blu-ray** in one step.
 
@@ -169,7 +170,7 @@
 
 ## Roadmap
 
-Bitflare is in beta (0.10). Every module works and has automated tests against a simulated drive; burning BD-R and reading discs are proven on real hardware, and the remaining write paths (CD, DVD-R, audio CD, erase, copy) and the macOS backend need testing on real drives and media before 1.0.
+Bitflare is in beta (0.11). Every module works and has automated tests against a simulated drive; burning BD-R and reading discs are proven on real hardware, and the remaining write paths (CD, DVD-R, audio CD, erase, copy) and the macOS backend need testing on real drives and media before 1.0.
 
 | Module | Status |
 |---|---|
@@ -185,7 +186,7 @@ Bitflare is in beta (0.10). Every module works and has automated tests against a
 | Copy Disc (1:1 data discs, audio and mixed-mode CDs) | ✅ Available |
 | macOS drive support (IOKit) | ✅ Available, untested on a Mac |
 | Installers (MSI, `.dmg`, AppImage, `.deb`), remembered settings | ✅ Available |
-| Blu-ray Video (MKV to BDMV, PGS subtitles, episode menu) | ✅ Available, untested on a player |
+| Blu-ray Video (MKV to BDMV, PGS subtitles, episode menu, HEVC re-encoding) | ✅ Available, untested on a player |
 
 The detailed plan, with a checklist per milestone, is in [docs/MILESTONES.md](docs/MILESTONES.md).
 

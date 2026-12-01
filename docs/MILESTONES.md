@@ -16,7 +16,7 @@ Status: ✅ done · 🚧 in progress · ⏳ not started
 | 6 | [Copy Disc](#m6-copy-disc) | 0.7.0 | ✅ |
 | 7 | [macOS drive support](#m7-macos-drive-support) | 0.8.0 | ✅ (untested on a Mac) |
 | 8 | [Installers and 1.0](#m8-installers-and-10) | 0.9.0 | ✅ (1.0 after hardware testing) |
-| 9 | [Blu-ray Video](#m9-blu-ray-video) | 0.10.0 | ✅ (untested on a player) |
+| 9 | [Blu-ray Video](#m9-blu-ray-video) | 0.10.0, 0.11.0 | ✅ (untested on a player) |
 
 ---
 
@@ -172,9 +172,13 @@ Turns MKV episodes into a BDMV Blu-ray that a standalone player can play, native
 
 Checked in VLC 3 (libbluray): the menu, navigation, all 14 titles, seeking, chapters, and
 the subtitles in every language. A 14-episode, 15.6-hour series with 14 subtitle languages
-authors in about 2 minutes to 24.9 GB, inside a BD-25. Not done: video that is not H.264
-(HEVC, VP9 and AV1 are refused), audio other than AAC, image subtitles (PGS, VobSub) and ASS
-styling. Source GOPs longer than the 1 second the Blu-ray spec allows are passed through
+authors in about 2 minutes to 24.9 GB, inside a BD-25.
+
+0.11.0 adds re-encoding through FFmpeg for sources Blu-ray does not allow (HEVC, AV1, VP9,
+10-bit or level > 4.1 H.264, non-Blu-ray resolutions): H.264 High@4.1, 1-second GOPs, on
+NVENC / Quick Sync / AMF or x264, sized to fill the disc. AC3 audio and PGS subtitles are
+passed through; DTS, E-AC3, Opus and FLAC become AC3; ASS becomes plain text. Not done:
+VobSub subtitles, ASS styling, HDR-to-SDR tone mapping. Source GOPs longer than the 1 second the Blu-ray spec allows are passed through
 unchanged; most players accept that, but only a real player can confirm it.
 
 ## Before 1.0: hardware test checklist
