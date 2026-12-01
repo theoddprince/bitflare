@@ -34,10 +34,32 @@ impl ImageFormat {
 pub struct ImageFile {
     pub path: PathBuf,
     pub format: ImageFormat,
-    /// The 2048-byte sectors that will be written to disc.
+    /// The 2048-byte sectors of the first (usually only) track.
     pub image: Image,
+    /// Further data tracks of a multi-track BIN/CUE; these need a CD.
+    pub extra_tracks: Vec<Image>,
     /// Extra facts worth telling the user, such as "track 1, MODE1/2352".
     pub note: String,
+}
+
+impl ImageFile {
+    pub fn tracks(&self) -> Vec<&Image> {
+        std::iter::once(&self.image).chain(&self.extra_tracks).collect()
+    }
+
+    /// Bytes of user data across all tracks.
+    pub fn bytes(&self) -> u64 {
+        self.tracks().iter().map(|t| t.bytes()).sum()
+    }
+
+    /// The user data of every track, one after another (for checksums).
+    pub fn reader(&self) -> impl std::io::Read + '_ {
+        self.tracks()
+            .into_iter()
+            .map(|t| Box::new(t.reader()) as Box<dyn std::io::Read + '_>)
+            .reduce(|a, b| Box::new(std::io::Read::chain(a, b)))
+            .expect("at least one track")
+    }
 }
 
 /// File extensions [`open`] understands, for file dialogs.
@@ -74,6 +96,7 @@ fn open_iso(path: &Path) -> Result<ImageFile, ImageFileError> {
         path: path.to_path_buf(),
         format: ImageFormat::Iso,
         image,
+        extra_tracks: Vec::new(),
         note,
     })
 }
@@ -81,58 +104,60 @@ fn open_iso(path: &Path) -> Result<ImageFile, ImageFileError> {
 fn open_cue(path: &Path) -> Result<ImageFile, ImageFileError> {
     let text = std::fs::read(path).map_err(io_err(path))?;
     let sheet = cue::parse(&String::from_utf8_lossy(&text))?;
-    let tracks: Vec<_> = sheet.tracks().collect();
-    let later = "Burning it needs raw CD writing, which arrives with CD burning and Audio CD support.";
-    if tracks.iter().any(|t| t.mode.is_audio()) {
-        return Err(ImageFileError::Unsupported(format!("This BIN/CUE image contains audio tracks. {later}")));
-    }
-    if tracks.len() != 1 || sheet.files.len() != 1 {
-        return Err(ImageFileError::Unsupported(format!(
-            "This BIN/CUE image has {} tracks. Only single-track data images are supported for now. {later}",
-            tracks.len()
-        )));
-    }
-    let file = &sheet.files[0];
-    let track = tracks[0];
-    if file.file_type != "BINARY" {
-        return Err(ImageFileError::Unsupported(format!("Cue FILE type {} is not supported; expected BINARY.", file.file_type)));
-    }
-    let (stride, skip) = match track.mode {
-        TrackMode::Mode1_2048 => (2048, 0),
-        TrackMode::Mode1_2352 => (2352, 16),
-        ref m => {
-            return Err(ImageFileError::Unsupported(format!(
-                "Track mode {m} is not supported for burning to DVD or Blu-ray. {later}"
-            )));
+    let later = "It needs raw CD writing, which arrives with Audio CD support.";
+    let mut images = Vec::new();
+    let mut modes = Vec::new();
+    for file in &sheet.files {
+        if file.file_type != "BINARY" {
+            return Err(ImageFileError::Unsupported(format!("Cue FILE type {} is not supported; expected BINARY.", file.file_type)));
         }
-    };
-    let bin = path.parent().unwrap_or(Path::new(".")).join(&file.name);
-    let bin_len = std::fs::metadata(&bin).map_err(io_err(&bin))?.len();
-    let offset = track.start().unwrap_or(0) as u64 * stride;
-    let sectors = bin_len.saturating_sub(offset) / stride;
-    if sectors == 0 {
-        return Err(ImageFileError::Unsupported(format!("{} holds no complete sectors.", bin.display())));
-    }
-    let mut image = Image::default();
-    image.push(if stride == SECTOR && offset == 0 {
-        Chunk::File {
-            path: bin.clone(),
-            len: sectors * SECTOR,
+        let bin = path.parent().unwrap_or(Path::new(".")).join(&file.name);
+        let bin_len = std::fs::metadata(&bin).map_err(io_err(&bin))?.len();
+        for (i, track) in file.tracks.iter().enumerate() {
+            let (stride, skip) = match track.mode {
+                TrackMode::Mode1_2048 => (2048, 0),
+                TrackMode::Mode1_2352 => (2352, 16),
+                TrackMode::Audio => {
+                    return Err(ImageFileError::Unsupported(format!("This BIN/CUE image contains audio tracks. {later}")));
+                }
+                ref m => return Err(ImageFileError::Unsupported(format!("Track {} uses mode {m}. {later}", track.number))),
+            };
+            let offset = track.start().unwrap_or(0) as u64 * stride;
+            // A track ends where the next one in the same file begins (its pregap included);
+            // the burner writes its own pregaps.
+            let end = match file.tracks.get(i + 1) {
+                Some(next) => next.indexes.iter().map(|(_, f)| *f).min().unwrap_or(0) as u64 * stride,
+                None => bin_len,
+            };
+            let sectors = end.saturating_sub(offset) / stride;
+            if sectors == 0 {
+                return Err(ImageFileError::Unsupported(format!("Track {} holds no complete sectors.", track.number)));
+            }
+            let mut image = Image::default();
+            image.push(if stride == SECTOR && offset == 0 && file.tracks.len() == 1 {
+                Chunk::File { path: bin.clone(), len: sectors * SECTOR }
+            } else {
+                Chunk::Raw { path: bin.clone(), offset, stride, skip, sectors }
+            });
+            images.push(image);
+            modes.push(track.mode.to_string());
         }
+    }
+    let mut images = images.into_iter();
+    let image = images.next().expect("cue::parse guarantees a track");
+    let extra_tracks: Vec<Image> = images.collect();
+    let total: u64 = image.sectors() + extra_tracks.iter().map(|t| t.sectors()).sum::<u64>();
+    let note = if extra_tracks.is_empty() {
+        format!("1 data track, {}, {} sectors", modes[0], total)
     } else {
-        Chunk::Raw {
-            path: bin.clone(),
-            offset,
-            stride,
-            skip,
-            sectors,
-        }
-    });
+        format!("{} data tracks ({}), {} sectors; needs a CD-R or CD-RW", modes.len(), modes.join(", "), total)
+    };
     Ok(ImageFile {
         path: path.to_path_buf(),
         format: ImageFormat::BinCue,
         image,
-        note: format!("1 data track, {}, {} sectors", track.mode, sectors),
+        extra_tracks,
+        note,
     })
 }
 
@@ -174,6 +199,31 @@ mod tests {
         let mut out = Vec::new();
         f.image.reader().read_to_end(&mut out).unwrap();
         assert!(out[3 * 2048..].iter().all(|&b| b == 3));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn two_data_tracks() {
+        let d = temp("multi");
+        let mut bin = Vec::new();
+        for i in 0..5u8 {
+            bin.extend([0u8; 16]);
+            bin.extend([i; 2048]);
+            bin.extend([0u8; 288]);
+        }
+        std::fs::write(d.join("m.bin"), &bin).unwrap();
+        std::fs::write(
+            d.join("m.cue"),
+            "FILE m.bin BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\nTRACK 02 MODE1/2352\nINDEX 00 00:00:02\nINDEX 01 00:00:03\n",
+        )
+        .unwrap();
+        let f = open(&d.join("m.cue")).unwrap();
+        assert_eq!(f.image.sectors(), 2);
+        assert_eq!(f.extra_tracks[0].sectors(), 2);
+        let mut out = Vec::new();
+        f.reader().read_to_end(&mut out).unwrap();
+        assert_eq!(out.len(), 4 * 2048);
+        assert!(out[2 * 2048..3 * 2048].iter().all(|&b| b == 3));
         std::fs::remove_dir_all(d).unwrap();
     }
 

@@ -14,6 +14,8 @@ pub struct Report {
     pub write_speeds: Vec<u32>,
     /// Whether the inserted disc can be saved as an image: its size, or the reason it cannot.
     pub read_source: Result<u64, String>,
+    /// A write-once disc that already holds a session and can take another.
+    pub open_session: bool,
 }
 
 pub fn one_x_kbs(profile: Profile) -> f64 {
@@ -115,6 +117,7 @@ pub fn gather(label: &str, path: &str) -> Result<Report, String> {
         profile: current,
         write_speeds: Vec::new(),
         read_source: Err("No disc inserted.".into()),
+        open_session: false,
     };
 
     let state = d.media_state().map_err(|e| e.to_string())?;
@@ -166,6 +169,7 @@ pub fn gather(label: &str, path: &str) -> Result<Report, String> {
     {
         let bytes = free as u64 * 2048;
         report.free_bytes = Some(bytes);
+        report.open_session = di.status == DiscStatus::Incomplete && !current.is_rewritable();
         report.disc_rows.push(row("Free space", human_bytes(bytes)));
     }
 

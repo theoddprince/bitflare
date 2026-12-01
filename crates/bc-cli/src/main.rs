@@ -29,15 +29,39 @@ enum Cmd {
     Load { drive: Option<String> },
     /// Check that the drive can be locked for exclusive access (writes nothing)
     LockTest { drive: Option<String> },
-    /// Build a UDF 2.50 image file from files and folders
+    /// Build a UDF 2.50 or ISO 9660 + Joliet image file from files and folders
     MakeImage {
         #[arg(long, default_value = "NEW_DISC")]
         label: String,
+        /// File system: udf (UDF 2.50, for DVD and Blu-ray) or iso (ISO 9660 + Joliet, for CDs)
+        #[arg(long, default_value = "udf")]
+        fs: FileSystem,
         output: std::path::PathBuf,
         #[arg(required = true)]
         sources: Vec<std::path::PathBuf>,
     },
-    /// Burn an image file (.iso, or a single-track data .cue) to the inserted disc
+    /// Burn files and folders to the inserted disc. With --fs iso, an open disc gets a new
+    /// session that keeps the files already on it
+    Burn {
+        #[arg(required = true)]
+        sources: Vec<PathBuf>,
+        #[arg(long, default_value = "NEW_DISC")]
+        label: String,
+        /// File system: udf (UDF 2.50) or iso (ISO 9660 + Joliet; needed for CDs and multi-session)
+        #[arg(long, default_value = "udf")]
+        fs: FileSystem,
+        #[arg(long)]
+        drive: Option<String>,
+        /// Write speed as a multiple of 1x for the inserted media (e.g. 4). Default: maximum.
+        #[arg(long)]
+        speed: Option<f64>,
+        #[arg(long)]
+        no_verify: bool,
+        /// Leave the disc open so another session can be added later
+        #[arg(long)]
+        no_finalize: bool,
+    },
+    /// Burn an image file (.iso, or a data .cue; several tracks need a CD) to the inserted disc
     BurnImage {
         image: PathBuf,
         /// Drive (e.g. E:, /dev/sr0). Defaults to the only drive present.
@@ -83,11 +107,19 @@ enum Cmd {
         #[arg(long)]
         yes: bool,
     },
+    /// List the files inside an ISO 9660 / Joliet image
+    LsImage { image: PathBuf },
     /// Print the SHA-256 of an image file, or of the disc in a drive
     Checksum {
         /// An image file, or a drive such as E: or /dev/sr0
         target: String,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum FileSystem {
+    Udf,
+    Iso,
 }
 
 fn main() -> Result<()> {
@@ -96,7 +128,17 @@ fn main() -> Result<()> {
         Cmd::Info { drive } => info(&resolve(drive)?),
         Cmd::Eject { drive } => Ok(Drive::open(&resolve(drive)?)?.eject()?),
         Cmd::Load { drive } => Ok(Drive::open(&resolve(drive)?)?.load()?),
-        Cmd::MakeImage { label, output, sources } => make_image(&label, &output, &sources),
+        Cmd::MakeImage { label, fs, output, sources } => make_image(&label, fs, &output, &sources),
+        Cmd::LsImage { image } => ls_image(&image),
+        Cmd::Burn {
+            sources,
+            label,
+            fs,
+            drive,
+            speed,
+            no_verify,
+            no_finalize,
+        } => burn_files(&sources, &label, fs, &resolve(drive)?, speed, !no_verify, !no_finalize),
         Cmd::BurnImage {
             image,
             drive,
@@ -139,8 +181,11 @@ fn main() -> Result<()> {
     }
 }
 
-fn make_image(label: &str, output: &std::path::Path, sources: &[std::path::PathBuf]) -> Result<()> {
-    let img = bc_fs::udf::build(sources, &bc_fs::udf::UdfOptions::new(label))?;
+fn make_image(label: &str, fs: FileSystem, output: &std::path::Path, sources: &[std::path::PathBuf]) -> Result<()> {
+    let img = match fs {
+        FileSystem::Udf => bc_fs::udf::build(sources, &bc_fs::udf::UdfOptions::new(label))?,
+        FileSystem::Iso => bc_fs::iso9660::build(sources, &bc_fs::iso9660::IsoOptions::new(label))?,
+    };
     let mut out = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(output)?);
     std::io::copy(&mut img.reader(), &mut out)?;
     println!(
@@ -175,22 +220,45 @@ fn printer() -> impl FnMut(Event) {
     }
 }
 
+fn speed_kbs(d: &mut Drive, speed: Option<f64>) -> Result<Option<u16>> {
+    let Some(x) = speed else { return Ok(None) };
+    let (profile, _) = d.profiles()?;
+    Ok(Some((x * bc_burn::one_x_kbs(profile) as f64).round().min(u16::MAX as f64) as u16))
+}
+
+fn burn_files(sources: &[PathBuf], label: &str, fs: FileSystem, drive: &str, speed: Option<f64>, verify: bool, finalize: bool) -> Result<()> {
+    let mut d = Drive::open(drive).with_context(|| format!("opening {drive}"))?;
+    let img = match fs {
+        FileSystem::Udf => bc_fs::udf::build(sources, &bc_fs::udf::UdfOptions::new(label))?,
+        FileSystem::Iso => {
+            let mut opts = bc_fs::iso9660::IsoOptions::new(label);
+            if let Some(a) = bc_burn::prepare_append(&mut d)? {
+                println!(
+                    "The disc is open: adding a session at sector {} that keeps {} items of \"{}\"",
+                    a.start_lba,
+                    a.previous.len(),
+                    a.previous_label
+                );
+                opts.start_lba = a.start_lba;
+                opts.previous = a.previous;
+            }
+            bc_fs::iso9660::build(sources, &opts)?
+        }
+    };
+    println!("{} files, {} folders, {} sectors", img.files, img.directories, img.sectors());
+    let settings = BurnSettings { write_kbs: speed_kbs(&mut d, speed)?, finalize, verify };
+    bc_burn::burn(&mut d, &img, &settings, &AtomicBool::new(false), &mut printer())?;
+    println!("\nDone{}.", if verify { ", verified" } else { "" });
+    Ok(())
+}
+
 fn burn_image(path: &Path, drive: &str, speed: Option<f64>, verify: bool, finalize: bool) -> Result<()> {
     let file = bc_fs::image_file::open(path)?;
     println!("{}: {} ({})", file.format.name(), path.display(), file.note);
     let mut d = Drive::open(drive).with_context(|| format!("opening {drive}"))?;
-    let write_kbs = match speed {
-        None => None,
-        Some(x) => {
-            let (profile, _) = d.profiles()?;
-            let one_x = if profile.family() == MediaFamily::Bd { bc_burn::BD_1X_KBS } else { bc_burn::DVD_1X_KBS };
-            Some((x * one_x as f64).round().min(u16::MAX as f64) as u16)
-        }
-    };
-    let settings = BurnSettings { write_kbs, finalize, verify };
-    bc_burn::burn(&mut d, &file.image, &settings, &AtomicBool::new(false), &mut printer())?;
-    println!("
-Done{}.", if verify { ", verified" } else { "" });
+    let settings = BurnSettings { write_kbs: speed_kbs(&mut d, speed)?, finalize, verify };
+    bc_burn::burn_tracks(&mut d, &file.tracks(), &settings, &AtomicBool::new(false), &mut printer())?;
+    println!("\nDone{}.", if verify { ", verified" } else { "" });
     Ok(())
 }
 
@@ -234,9 +302,9 @@ fn checksum(target: &str) -> Result<()> {
     let path = Path::new(target);
     if path.is_file() {
         let file = bc_fs::image_file::open(path)?;
-        let total = file.image.bytes();
+        let total = file.bytes();
         let hex = bc_fs::checksum::sha256_stream(
-            file.image.reader(),
+            file.reader(),
             |done| eprint!("{CR}  {:5.1}%", done as f64 * 100.0 / total.max(1) as f64),
             || true,
         )?
@@ -248,6 +316,26 @@ fn checksum(target: &str) -> Result<()> {
         let s = bc_burn::read::read_disc(&mut d, &mut std::io::sink(), &AtomicBool::new(false), &mut printer())?;
         println!("
 {}  {target} ({} sectors)", s.sha256, s.sectors);
+    }
+    Ok(())
+}
+
+fn ls_image(path: &Path) -> Result<()> {
+    use bc_fs::iso_read::{self, FsKind, StreamSource};
+    let mut src = StreamSource(std::fs::File::open(path)?);
+    match iso_read::detect(&mut src, 0)? {
+        FsKind::Iso9660 => {}
+        FsKind::Udf => bail!("this is a UDF-only image; listing UDF contents is not supported yet"),
+        FsKind::Unknown => bail!("no ISO 9660 file system found"),
+    }
+    let vol = iso_read::read_volume(&mut src, 0)?;
+    println!("Volume \"{}\" ({}), {} sectors", vol.label, if vol.joliet { "Joliet" } else { "ISO 9660" }, vol.volume_sectors);
+    for e in &vol.entries {
+        if e.is_dir {
+            println!("{:>14}  {}/", "", e.path);
+        } else {
+            println!("{:>14}  {}", e.size, e.path);
+        }
     }
     Ok(())
 }

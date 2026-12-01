@@ -370,6 +370,43 @@ impl FormatCapacities {
     }
 }
 
+/// Write type field of the write parameters page.
+pub mod write_type {
+    pub const PACKET_INCREMENTAL: u8 = 0x0;
+    pub const TAO: u8 = 0x1;
+    pub const SAO: u8 = 0x2;
+    pub const RAW: u8 = 0x3;
+}
+
+/// The fields of mode page 05h Bitflare sets. Everything else is kept as the drive reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WriteParams {
+    pub write_type: u8,
+    /// 4 for a CD data track, 5 for DVD-R; 0 for audio.
+    pub track_mode: u8,
+    /// 8 = Mode 1, 2048-byte user data; 0 = raw 2352-byte audio.
+    pub data_block_type: u8,
+    /// Leave the disc open for another session instead of closing it on CLOSE SESSION.
+    pub next_session_allowed: bool,
+    pub buffer_underrun_free: bool,
+    pub test_write: bool,
+}
+
+impl WriteParams {
+    /// Applies the fields to a page 05h (starting at its page code byte).
+    pub fn apply(&self, page: &mut [u8]) {
+        page[0] &= 0x3F;
+        page[2] = (page[2] & 0x80)
+            | ((self.buffer_underrun_free as u8) << 6)
+            | ((self.test_write as u8) << 4)
+            | (self.write_type & 0x0F);
+        let multi = if self.next_session_allowed { 0b11 } else { 0b00 };
+        page[3] = (multi << 6) | (self.track_mode & 0x0F);
+        page[4] = (page[4] & 0xF0) | (self.data_block_type & 0x0F);
+        page[8] = 0x00; // session format: CD-DA / CD-ROM
+    }
+}
+
 /// Fraction done (0.0-1.0) from the sense-key-specific progress indicator, when the drive sets one.
 pub fn sense_progress(d: &[u8]) -> Option<f32> {
     (d.len() >= 18 && d[15] & 0x80 != 0).then(|| be16(&d[16..18]) as f32 / 65536.0)
@@ -480,6 +517,15 @@ impl Drive {
         Toc::parse(&d)
     }
 
+    /// Start sector of the first track in the last complete session (READ TOC format 1).
+    pub fn last_session_start(&mut self) -> Result<u32> {
+        let d = self.read_in(&cdb::read_toc(toc_format::SESSION_INFO, false, 0, 12), 12)?;
+        if d.len() < 12 {
+            return Err(short("session info", d.len(), 12));
+        }
+        Ok(be32(&d[8..12]))
+    }
+
     pub fn capacity(&mut self) -> Result<Capacity> {
         let d = self.read_in(&cdb::read_capacity(), 8)?;
         if d.len() < 8 {
@@ -525,6 +571,27 @@ impl Drive {
             0x03 => CopyProtection::Aacs,
             other => CopyProtection::Unknown(other),
         })
+    }
+
+    /// Reads the write parameters page, applies `p`, and writes it back.
+    pub fn set_write_params(&mut self, p: &WriteParams) -> Result<()> {
+        let d = self.read_in(&cdb::mode_sense_10(0x05, 128), 128)?;
+        if d.len() < 8 {
+            return Err(short("mode sense header", d.len(), 8));
+        }
+        let page_at = 8 + be16(&d[6..8]) as usize;
+        let page = d.get(page_at..).filter(|p| p.len() >= 2 && p[0] & 0x3F == 0x05).ok_or_else(|| {
+            ScsiError::InvalidResponse("the drive did not return the write parameters page".into())
+        })?;
+        let page_len = (2 + page[1] as usize).min(page.len());
+        if page_len < 16 {
+            return Err(short("write parameters page", page_len, 16));
+        }
+        let mut list = vec![0u8; 8 + page_len];
+        list[8..].copy_from_slice(&page[..page_len]);
+        p.apply(&mut list[8..]);
+        self.t.command(&cdb::mode_select_10(list.len() as u16), DataDir::Out, &mut list)?;
+        Ok(())
     }
 
     pub fn format_capacities(&mut self) -> Result<FormatCapacities> {
@@ -703,6 +770,32 @@ mod tests {
         assert_eq!(f.formattable.len(), 2);
         assert_eq!(f.find(0x30).unwrap().param, 0x3000);
         assert_eq!(f.find(0x31).unwrap().blocks, 12_219_392);
+    }
+
+    #[test]
+    fn write_params_round_trip() {
+        let mut page = vec![0u8; 8 + 0x34];
+        page[8] = 0x85;
+        page[9] = 0x32;
+        page[8 + 2] = 0x80 | 0x02;
+        page[8 + 4] = 0x30;
+        let mock = MockTransport::new()
+            .on_opcode(op::MODE_SENSE_10, Reply::Data(page))
+            .on_opcode(op::MODE_SELECT_10, Reply::Data(vec![]));
+        let mut drive = Drive::new(Box::new(mock));
+        let p = WriteParams {
+            write_type: write_type::TAO,
+            track_mode: 4,
+            data_block_type: 8,
+            next_session_allowed: true,
+            buffer_underrun_free: true,
+            test_write: false,
+        };
+        drive.set_write_params(&p).unwrap();
+        let mut applied = [0x85u8, 0x32, 0x82, 0, 0x30, 0, 0, 0, 0xAA];
+        p.apply(&mut applied);
+        assert_eq!(applied[..5], [0x05, 0x32, 0x80 | 0x40 | 0x01, 0xC4, 0x38]);
+        assert_eq!(applied[8], 0);
     }
 
     #[test]

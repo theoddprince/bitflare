@@ -113,6 +113,8 @@ export component AppWindow inherits Window {
     in property <[InfoRow]> source-rows;
     in property <string> read-hint;
     in property <bool> can-read-disc;
+    in property <[[string]]> image-files;
+    in property <string> image-files-note: "Choose an image to see what is inside.";
 
     // Erase page
     in property <bool> can-erase;
@@ -286,7 +288,7 @@ export component AppWindow inherits Window {
                     }
                     NavItem {
                         text: "Data Disc";
-                        subtitle: "Files and folders · UDF";
+                        subtitle: "Files and folders · UDF, ISO";
                         icon: @image-url("icons/disc.svg");
                         selected: root.page == 1;
                         clicked => {
@@ -460,7 +462,7 @@ export component AppWindow inherits Window {
                     HorizontalLayout {
                         PageHeader {
                             title: "New Data Disc";
-                            subtitle: "Build a compilation of files and folders and burn it to DVD or Blu-ray.";
+                            subtitle: "Build a compilation of files and folders and burn it to CD, DVD or Blu-ray.";
                             icon: @image-url("icons/disc.svg");
                         }
                         Rectangle {
@@ -534,7 +536,10 @@ export component AppWindow inherits Window {
                             }
                             ComboBox {
                                 width: 300px;
-                                model: ["UDF 2.50  (DVD & Blu-ray)"];
+                                model: ["UDF 2.50  (DVD & Blu-ray)", "ISO 9660 + Joliet  (CD, multi-session)"];
+                                selected(i) => {
+                                    root.media-changed(root.media-index);
+                                }
                                 current-index <=> root.fs-index;
                             }
                         }
@@ -664,7 +669,6 @@ export component AppWindow inherits Window {
                 if root.page == 4: VerticalLayout {
                     padding: 28px;
                     spacing: 18px;
-                    alignment: start;
                     PageHeader {
                         title: "Disc Images";
                         subtitle: "Burn image files to disc, and save data discs as image files.";
@@ -677,7 +681,7 @@ export component AppWindow inherits Window {
                             icon: @image-url("icons/flame.svg");
                             horizontal-stretch: 1;
                             Text {
-                                text: "ISO images, and BIN/CUE images with a single data track. Burned to BD-R, BD-RE, DVD+R or DVD+RW, then verified.";
+                                text: "ISO images, and BIN/CUE images with data tracks (several tracks need a CD). Burned to any CD, DVD or Blu-ray Bitflare supports, then verified.";
                                 font-size: 12px;
                                 wrap: word-wrap;
                                 color: Theme.text-2;
@@ -795,9 +799,21 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                    Table {
+                        vertical-stretch: 1;
+                        min-height: 140px;
+                        selectable: false;
+                        columns: [
+                            { title: "IMAGE CONTENTS", stretch: 0.8 },
+                            { title: "SIZE", stretch: 0.2 },
+                        ];
+                        rows: root.image-files;
+                        empty-text: root.image-files-note;
+                        empty-icon: @image-url("icons/layers.svg");
+                    }
                     Banner {
                         tone: "info";
-                        text: "Only unprotected data discs are read. Commercial DVDs and Blu-rays protected by CSS or AACS are detected and refused. Audio and multi-track CDs, and BIN/CUE images with audio, arrive with the CD milestones.";
+                        text: "Only unprotected data discs are read. Commercial DVDs and Blu-rays protected by CSS or AACS are detected and refused. Audio CDs and BIN/CUE images with audio arrive with the Audio CD milestone.";
                     }
                 }
                 if root.page == 5: PlannedPage {

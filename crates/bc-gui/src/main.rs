@@ -8,11 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bc_burn::{BD_1X_KBS, BurnSettings, DVD_1X_KBS};
+use bc_burn::{BD_1X_KBS, BurnSettings, CD_1X_KBS, DVD_1X_KBS};
 use bc_drive::{MediaFamily, Profile};
 use bc_fs::image_file::{self, ImageFile};
 use bc_scsi::DevicePath;
-use jobs::BurnSource;
+use jobs::{BurnSource, FileSystem};
 use report::{Report, human_bytes};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 
@@ -58,6 +58,8 @@ struct AppState {
     read_source: Option<Result<u64, String>>,
     /// The erase plan shown in the confirmation dialog.
     erase_plan: Option<bc_burn::erase::ErasePlan>,
+    /// The inserted write-once disc holds a session and can take another.
+    open_session: bool,
 }
 
 type Shared = Arc<Mutex<AppState>>;
@@ -69,6 +71,7 @@ fn speed_choices(profile: Option<Profile>, reported: &[u32]) -> (Vec<(String, Op
     let speeds: Vec<u32> = if reported.is_empty() {
         let (unit, steps): (f64, &[f64]) = match profile.family() {
             MediaFamily::Bd => (BD_1X_KBS as f64, &[6.0, 4.0, 2.0]),
+            MediaFamily::Cd => (CD_1X_KBS as f64, &[48.0, 24.0, 16.0, 8.0]),
             _ => (DVD_1X_KBS as f64, &[16.0, 8.0, 4.0, 2.4]),
         };
         steps.iter().map(|x| (x * unit).round() as u32).collect()
@@ -84,8 +87,13 @@ fn speed_choices(profile: Option<Profile>, reported: &[u32]) -> (Vec<(String, Op
     for &k in &speeds {
         v.push((report::speed_label(k, profile), Some(k.min(u16::MAX as u32) as u16)));
     }
-    // Recommend the speed closest to 4x on Blu-ray and 8x on DVD: reliable without being slow.
-    let target = report::one_x_kbs(profile) * if profile.family() == MediaFamily::Bd { 4.0 } else { 8.0 };
+    // Recommend 4x on Blu-ray, 8x on DVD and 16x on CD: reliable without being slow.
+    let target = report::one_x_kbs(profile)
+        * match profile.family() {
+            MediaFamily::Bd => 4.0,
+            MediaFamily::Cd => 16.0,
+            _ => 8.0,
+        };
     let default = speeds
         .iter()
         .enumerate()
@@ -93,6 +101,10 @@ fn speed_choices(profile: Option<Profile>, reported: &[u32]) -> (Vec<(String, Op
         .map(|(i, _)| i + 1)
         .unwrap_or(0);
     (v, default)
+}
+
+fn file_system(ui: &AppWindow) -> FileSystem {
+    if ui.get_fs_index() == 1 { FileSystem::Iso } else { FileSystem::Udf }
 }
 
 fn volume_label(ui: &AppWindow) -> String {
@@ -226,6 +238,11 @@ fn apply_report(ui: &AppWindow, state: &Shared, r: Report) {
         s.disc_profile = r.has_disc.then_some(r.profile);
         s.write_speeds = r.write_speeds.clone();
         s.read_source = Some(r.read_source.clone());
+        s.open_session = r.open_session;
+    }
+    // CDs need ISO 9660, and so does adding a session to an open disc.
+    if (r.profile.family() == MediaFamily::Cd && r.has_disc) || r.open_session {
+        ui.set_fs_index(1);
     }
     update_data_view(ui, state);
 }
@@ -294,9 +311,14 @@ fn update_data_view(ui: &AppWindow, state: &Shared) {
     };
     ui.set_data_over(over);
     let fits_disc = s.disc_free.is_some_and(|free| total <= free);
-    ui.set_can_burn(!s.busy && !s.data.is_empty() && fits_disc);
+    let udf_on_open_disc = s.open_session && file_system(ui) == FileSystem::Udf;
+    ui.set_can_burn(!s.busy && !s.data.is_empty() && fits_disc && !udf_on_open_disc);
     let hint = if s.busy {
         "Please wait — a task is running."
+    } else if udf_on_open_disc {
+        "This disc already holds a session. Choose ISO 9660 + Joliet to add a new session that keeps its files."
+    } else if s.open_session && fits_disc && !s.data.is_empty() {
+        "Ready to burn. A new session will be added; the files already on the disc stay visible."
     } else if over {
         "The compilation is larger than the target disc. Remove some items."
     } else if s.data.is_empty() {
@@ -342,7 +364,7 @@ fn update_images_view(ui: &AppWindow, s: &AppState) {
         None => (vec![], "Choose an image file to burn.".to_string(), false, false, false),
         Some(Err(e)) => (vec![], e.clone(), false, true, false),
         Some(Ok(f)) => {
-            let bytes = f.image.bytes();
+            let bytes = f.bytes();
             let rows = vec![
                 ("Format".to_string(), f.format.name().to_string()),
                 ("Size".to_string(), human_bytes(bytes)),
@@ -383,6 +405,35 @@ fn update_images_view(ui: &AppWindow, s: &AppState) {
     ui.set_can_read_disc(can_read);
 }
 
+/// Lists the files inside an image, for the Disc Images page. Returns the rows and a note
+/// for when there is nothing to list.
+fn image_contents(f: &ImageFile) -> (Vec<Vec<String>>, String) {
+    use bc_fs::iso_read::{self, FsKind, StreamSource};
+    if f.format != image_file::ImageFormat::Iso {
+        return (Vec::new(), "Contents are listed for ISO images.".into());
+    }
+    let listing = std::fs::File::open(&f.path).and_then(|file| {
+        let mut src = StreamSource(file);
+        match iso_read::detect(&mut src, 0)? {
+            FsKind::Iso9660 => iso_read::read_volume(&mut src, 0).map(Some),
+            _ => Ok(None),
+        }
+    });
+    match listing {
+        Ok(Some(vol)) => {
+            let rows = vol
+                .entries
+                .iter()
+                .take(5000)
+                .map(|e| vec![e.path.clone(), if e.is_dir { "Folder".into() } else { human_bytes(e.size) }])
+                .collect();
+            (rows, "The image is empty.".into())
+        }
+        Ok(None) => (Vec::new(), "This image uses UDF only; listing its contents is not supported yet.".into()),
+        Err(e) => (Vec::new(), format!("Could not read the image's file system: {e}")),
+    }
+}
+
 /// Fills in and shows the burn dialog, for the compilation or for the chosen image file.
 fn open_burn_dialog(ui: &AppWindow, state: &Shared, image_mode: bool) {
     let mut st = state.lock().unwrap();
@@ -395,7 +446,7 @@ fn open_burn_dialog(ui: &AppWindow, state: &Shared, image_mode: bool) {
         vec![
             ("Image".to_string(), f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
             ("Format".to_string(), f.format.name().to_string()),
-            ("Size".to_string(), human_bytes(f.image.bytes())),
+            ("Size".to_string(), human_bytes(f.bytes())),
             target,
         ]
     } else {
@@ -403,7 +454,7 @@ fn open_burn_dialog(ui: &AppWindow, state: &Shared, image_mode: bool) {
         vec![
             ("Volume".to_string(), volume_label(ui)),
             ("Contents".to_string(), format!("{} item(s), {}", st.data.len(), human_bytes(total))),
-            ("File system".to_string(), "UDF 2.50".to_string()),
+            ("File system".to_string(), file_system(ui).name().to_string()),
             target,
         ]
     };
@@ -563,7 +614,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 } else {
                     let label = volume_label(&ui);
                     let sources = st.data.iter().map(|e| e.path.clone()).collect();
-                    (BurnSource::Compilation { sources, label: label.clone() }, format!("Burning \"{label}\""), write_kbs)
+                    let fs = file_system(&ui);
+                    (BurnSource::Compilation { sources, label: label.clone(), fs }, format!("Burning \"{label}\""), write_kbs)
                 }
             };
             let settings = BurnSettings {
@@ -590,7 +642,7 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             let sources = s.lock().unwrap().data.iter().map(|e| e.path.clone()).collect();
             let cancel = jobs::begin(&ui, &s, &format!("Creating image \"{label}\""), false);
-            jobs::run_save_image(ui.as_weak(), s.clone(), cancel, sources, label, out);
+            jobs::run_save_image(ui.as_weak(), s.clone(), cancel, sources, label, file_system(&ui), out);
         });
     }
     {
@@ -648,7 +700,14 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             };
             ui.set_image_path(path.display().to_string().into());
-            s.lock().unwrap().image = Some(image_file::open(&path).map_err(|e| e.to_string()));
+            let opened = image_file::open(&path).map_err(|e| e.to_string());
+            let (rows, note) = match &opened {
+                Ok(f) => image_contents(f),
+                Err(_) => (Vec::new(), String::new()),
+            };
+            ui.set_image_files(table(rows));
+            ui.set_image_files_note(note.into());
+            s.lock().unwrap().image = Some(opened);
             update_data_view(&ui, &s);
         });
     }
