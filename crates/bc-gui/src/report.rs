@@ -16,6 +16,10 @@ pub struct Report {
     pub read_source: Result<u64, String>,
     /// A write-once disc that already holds a session and can take another.
     pub open_session: bool,
+    /// An audio CD's tracks, and its CD-Text names when it has them.
+    pub audio_cd: Option<(bc_burn::rip::AudioDisc, Option<bc_burn::album::AlbumInfo>)>,
+    /// "VENDOR PRODUCT (firmware)", for rip logs.
+    pub drive_name: String,
 }
 
 pub fn one_x_kbs(profile: Profile) -> f64 {
@@ -118,6 +122,8 @@ pub fn gather(label: &str, path: &str) -> Result<Report, String> {
         write_speeds: Vec::new(),
         read_source: Err("No disc inserted.".into()),
         open_session: false,
+        audio_cd: None,
+        drive_name: format!("{} {} ({})", inq.vendor, inq.product, inq.revision),
     };
 
     let state = d.media_state().map_err(|e| e.to_string())?;
@@ -205,6 +211,12 @@ pub fn gather(label: &str, path: &str) -> Result<Report, String> {
         }
     }
 
+    if current.family() == MediaFamily::Cd
+        && let Ok(disc) = bc_burn::rip::inspect_audio_cd(&mut d)
+    {
+        let names = bc_burn::album::cd_text_info(&mut d, &disc);
+        report.audio_cd = Some((disc, names));
+    }
     report.read_source = bc_burn::read::inspect_source(&mut d)
         .map(|src| src.bytes())
         .map_err(|e| e.to_string());

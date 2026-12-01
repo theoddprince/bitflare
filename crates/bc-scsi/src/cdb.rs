@@ -243,6 +243,14 @@ pub fn mode_select_10(len: u16) -> [u8; 10] {
     [op::MODE_SELECT_10, 0x10, 0, 0, 0, 0, 0, l[0], l[1], 0]
 }
 
+/// READ CD for CD-DA sectors: 2352 bytes of audio each, followed by 294 bytes of C2 error
+/// pointers (one bit per audio byte) when `c2` is set.
+pub fn read_cd_audio(lba: i32, count: u32, c2: bool) -> [u8; 12] {
+    let l = lba.to_be_bytes();
+    let n = count.to_be_bytes();
+    [op::READ_CD, 0x04, l[0], l[1], l[2], l[3], n[1], n[2], n[3], 0x10 | if c2 { 0x02 } else { 0 }, 0, 0]
+}
+
 /// SEND CUE SHEET: the disc-at-once layout, `len` bytes of 8-byte entries.
 pub fn send_cue_sheet(len: u32) -> [u8; 10] {
     let l = len.to_be_bytes();
@@ -316,6 +324,12 @@ mod tests {
             format_parameters(true, 0x0102_0304, 0x31, 0, 0x00AB_CDEF),
             [0, 2, 0, 8, 1, 2, 3, 4, 0x31 << 2, 0xAB, 0xCD, 0xEF]
         );
+    }
+
+    #[test]
+    fn read_cd_audio_layout() {
+        assert_eq!(read_cd_audio(16, 26, true), [0xBE, 0x04, 0, 0, 0, 16, 0, 0, 26, 0x12, 0, 0]);
+        assert_eq!(read_cd_audio(-1, 1, false)[2..6], [0xFF; 4]);
     }
 
     #[test]

@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+flacenc = "0.5.1"
 rubato = "5.1.0"
 symphonia = { version = "0.6.1", features = ["mp3", "flac", "wav", "vorbis", "ogg", "pcm"] }
 thiserror.workspace = true

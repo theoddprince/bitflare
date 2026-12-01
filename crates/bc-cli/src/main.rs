@@ -125,6 +125,36 @@ enum Cmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Show an audio CD's tracks, CD-Text and disc IDs (offline)
+    CdInfo { drive: Option<String> },
+    /// Rip an audio CD to FLAC or WAV, with a cue sheet and a log
+    Rip {
+        #[arg(long)]
+        drive: Option<String>,
+        /// Folder the album folder is created in
+        #[arg(long, default_value = ".")]
+        out: PathBuf,
+        #[arg(long, default_value = "flac")]
+        format: RipFormat,
+        /// Drive read offset in samples (see accuraterip.com/driveoffsets.htm)
+        #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
+        offset: i32,
+        /// Read each block once (no comparison of two reads)
+        #[arg(long)]
+        fast: bool,
+        /// Do not ask the drive for C2 error pointers
+        #[arg(long)]
+        no_c2: bool,
+        /// Only these track numbers (comma separated)
+        #[arg(long, value_delimiter = ',')]
+        tracks: Vec<u8>,
+        /// Look up names on musicbrainz.org (sends the disc's TOC)
+        #[arg(long)]
+        musicbrainz: bool,
+        /// Check the rip against the AccurateRip database (sends the disc's IDs)
+        #[arg(long)]
+        accuraterip: bool,
+    },
     /// Show the length and tags of audio files, decoding each once to check it
     AudioInfo {
         #[arg(required = true)]
@@ -137,6 +167,12 @@ enum Cmd {
         /// An image file, or a drive such as E: or /dev/sr0
         target: String,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum RipFormat {
+    Flac,
+    Wav,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -154,6 +190,25 @@ fn main() -> Result<()> {
         Cmd::MakeImage { label, fs, output, sources } => make_image(&label, fs, &output, &sources),
         Cmd::LsImage { image } => ls_image(&image),
         Cmd::AudioInfo { files } => audio_info(&files),
+        Cmd::CdInfo { drive } => cd_info(&resolve(drive)?),
+        Cmd::Rip {
+            drive,
+            out,
+            format,
+            offset,
+            fast,
+            no_c2,
+            tracks,
+            musicbrainz,
+            accuraterip,
+        } => {
+            let settings = bc_burn::rip::RipSettings { secure: !fast, use_c2: !no_c2, read_offset: offset, ..Default::default() };
+            let format = match format {
+                RipFormat::Flac => bc_audio::encode::Format::Flac,
+                RipFormat::Wav => bc_audio::encode::Format::Wav,
+            };
+            rip(&resolve(drive)?, &out, format, settings, tracks, musicbrainz, accuraterip)
+        }
         Cmd::Burn {
             sources,
             label,
@@ -379,6 +434,104 @@ fn checksum(target: &str) -> Result<()> {
         println!("
 {}  {target} ({} sectors)", s.sha256, s.sectors);
     }
+    Ok(())
+}
+
+fn cd_info(drive: &str) -> Result<()> {
+    let mut d = Drive::open(drive).with_context(|| format!("opening {drive}"))?;
+    let disc = bc_burn::rip::inspect_audio_cd(&mut d)?;
+    for t in &disc.tracks {
+        let secs = t.sectors / 75;
+        println!(
+            "{:>3}  {:<5} {:>3}:{:02}  start {:>6}{}",
+            t.number,
+            if t.audio { "audio" } else { "data" },
+            secs / 60,
+            secs % 60,
+            t.start,
+            if t.pre_emphasis { "  (pre-emphasis)" } else { "" }
+        );
+    }
+    let toc = disc.toc();
+    let ids = bc_meta::accuraterip::disc_ids(&toc);
+    println!("AccurateRip ID: {:08x}-{:08x}-{:08x}", ids.id1, ids.id2, ids.cddb);
+    println!("MusicBrainz ID: {}", bc_meta::musicbrainz::disc_id(&toc));
+    match bc_burn::album::cd_text_info(&mut d, &disc) {
+        Some(i) => {
+            println!("CD-Text: {} / {}", i.artist, i.album);
+            for (n, (t, a)) in i.tracks.iter().enumerate() {
+                println!("  {:>2}. {t}{}", n + 1, if a.is_empty() { String::new() } else { format!(" ({a})") });
+            }
+        }
+        None => println!("CD-Text: none"),
+    }
+    Ok(())
+}
+
+fn rip(
+    drive: &str,
+    out: &Path,
+    format: bc_audio::encode::Format,
+    settings: bc_burn::rip::RipSettings,
+    only: Vec<u8>,
+    musicbrainz: bool,
+    accuraterip: bool,
+) -> Result<()> {
+    use bc_burn::album::{self, AlbumInfo, AlbumRip};
+    let mut d = Drive::open(drive).with_context(|| format!("opening {drive}"))?;
+    let inq = d.inquiry()?;
+    let disc = bc_burn::rip::inspect_audio_cd(&mut d)?;
+    let toc = disc.toc();
+    let mut info = album::cd_text_info(&mut d, &disc).unwrap_or_default();
+    if musicbrainz {
+        match bc_meta::musicbrainz::lookup(&toc) {
+            Ok(albums) if !albums.is_empty() => {
+                let a = &albums[0];
+                println!("MusicBrainz: {} / {}{}", a.artist, a.title, if albums.len() > 1 { format!(" (1 of {} releases)", albums.len()) } else { String::new() });
+                info = AlbumInfo { album: a.title.clone(), artist: a.artist.clone(), date: a.date.clone(), tracks: a.tracks.clone() };
+            }
+            Ok(_) => println!("MusicBrainz: disc not found"),
+            Err(e) => println!("MusicBrainz: lookup failed ({e})"),
+        }
+    }
+    let ar = if accuraterip {
+        match bc_meta::accuraterip::lookup(&toc) {
+            Ok(Some(r)) => {
+                println!("AccurateRip: disc found");
+                Some(r)
+            }
+            Ok(None) => {
+                println!("AccurateRip: disc not in the database");
+                None
+            }
+            Err(e) => {
+                println!("AccurateRip: lookup failed ({e})");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let job = AlbumRip {
+        rip: settings,
+        format,
+        output_root: out.to_path_buf(),
+        only,
+        info,
+        accuraterip: ar,
+        drive_name: format!("{} {} ({})", inq.vendor, inq.product, inq.revision),
+    };
+    let r = album::rip_album(&mut d, &disc, &job, &AtomicBool::new(false), &mut printer())?;
+    println!(
+        "
+{} tracks -> {}
+{} accurately ripped, {} suspicious sectors. Log: {}",
+        r.tracks.len(),
+        r.folder.display(),
+        r.accurate(),
+        r.suspicious(),
+        r.log_path.display()
+    );
     Ok(())
 }
 

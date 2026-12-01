@@ -370,6 +370,68 @@ impl FormatCapacities {
     }
 }
 
+/// Album and track names stored on the disc (CD-Text, first language block).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CdText {
+    pub album: Option<String>,
+    pub album_performer: Option<String>,
+    /// Indexed by track number - 1.
+    pub titles: Vec<Option<String>>,
+    pub performers: Vec<Option<String>>,
+}
+
+impl CdText {
+    /// Parses READ TOC format 5: a 4-byte header, then 18-byte packs.
+    pub fn parse(d: &[u8]) -> CdText {
+        let end = if d.len() >= 4 { (be16(d) as usize + 2).min(d.len()) } else { 0 };
+        let packs: Vec<&[u8; 18]> = d.get(4..end).map(|p| p.as_chunks::<18>().0.iter().collect()).unwrap_or_default();
+        let strings = |kind: u8| -> Vec<(u8, String)> {
+            let mine: Vec<_> = packs.iter().filter(|p| p[0] == kind && (p[3] >> 4) & 0x07 == 0).collect();
+            let Some(first) = mine.first() else { return Vec::new() };
+            let mut track = first[1] & 0x7F;
+            let mut bytes: Vec<u8> = Vec::new();
+            for p in &mine {
+                bytes.extend_from_slice(&p[4..16]);
+            }
+            let mut out: Vec<(u8, String)> = Vec::new();
+            for raw in bytes.split(|&b| b == 0) {
+                if out.len() > 99 {
+                    break;
+                }
+                // ISO 8859-1; a lone TAB repeats the previous string.
+                let s: String = if raw == [0x09] {
+                    out.last().map(|(_, s)| s.clone()).unwrap_or_default()
+                } else {
+                    raw.iter().map(|&b| b as char).collect()
+                };
+                out.push((track, s));
+                track = track.wrapping_add(1);
+            }
+            // The last pack is zero-padded; the padding is not a string.
+            while out.last().is_some_and(|(_, s)| s.is_empty()) {
+                out.pop();
+            }
+            out
+        };
+        let mut t = CdText::default();
+        for (kind, album, list) in [(0x80u8, &mut t.album, &mut t.titles), (0x81, &mut t.album_performer, &mut t.performers)] {
+            for (track, s) in strings(kind) {
+                let s = Some(s.trim().to_string()).filter(|s| !s.is_empty());
+                if track == 0 {
+                    *album = s;
+                } else {
+                    let i = track as usize - 1;
+                    if list.len() <= i {
+                        list.resize(i + 1, None);
+                    }
+                    list[i] = s;
+                }
+            }
+        }
+        t
+    }
+}
+
 /// Write type field of the write parameters page.
 pub mod write_type {
     pub const PACKET_INCREMENTAL: u8 = 0x0;
@@ -515,6 +577,12 @@ impl Drive {
         let alloc = 4 + 100 * 8;
         let d = self.read_in(&cdb::read_toc(toc_format::TOC, false, 0, alloc as u16), alloc)?;
         Toc::parse(&d)
+    }
+
+    /// The disc's CD-Text, if it has any.
+    pub fn cd_text(&mut self) -> Result<CdText> {
+        let d = self.read_in(&cdb::read_toc(toc_format::CD_TEXT, false, 0, 0xFFFE), 0xFFFE)?;
+        Ok(CdText::parse(&d))
     }
 
     /// Start sector of the first track in the last complete session (READ TOC format 1).
@@ -796,6 +864,30 @@ mod tests {
         p.apply(&mut applied);
         assert_eq!(applied[..5], [0x05, 0x32, 0x80 | 0x40 | 0x01, 0xC4, 0x38]);
         assert_eq!(applied[8], 0);
+    }
+
+    #[test]
+    fn cd_text_titles_and_performers() {
+        fn pack(kind: u8, track: u8, seq: u8, text: &[u8]) -> Vec<u8> {
+            let mut p = vec![kind, track, seq, 0];
+            let mut t = text.to_vec();
+            t.resize(12, 0);
+            p.extend(t);
+            p.extend([0, 0]);
+            p
+        }
+        let mut d = vec![0, 0, 0, 0];
+        d.extend(pack(0x80, 0, 0, b"Album Song O"));
+        d.extend(pack(0x80, 1, 1, b"ne Song Two "));
+        d.extend(pack(0x81, 0, 2, b"Band 	 Guest"));
+        d.extend(pack(0x81, 2, 3, b" "));
+        let len = (d.len() - 2) as u16;
+        d[..2].copy_from_slice(&len.to_be_bytes());
+        let t = CdText::parse(&d);
+        assert_eq!(t.album.as_deref(), Some("Album"));
+        assert_eq!(t.titles, vec![Some("Song One".into()), Some("Song Two".into())]);
+        assert_eq!(t.album_performer.as_deref(), Some("Band"));
+        assert_eq!(t.performers, vec![Some("Band".into()), Some("Guest".into())]);
     }
 
     #[test]

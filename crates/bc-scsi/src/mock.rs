@@ -11,12 +11,15 @@ pub enum Reply {
     Check(Sense),
 }
 
+type Handler = Box<dyn FnMut(&[u8]) -> Reply + Send>;
+
 /// Answers each CDB by opcode, or by exact CDB when a more specific reply was registered.
 #[derive(Default)]
 pub struct MockTransport {
     by_cdb: HashMap<Vec<u8>, Reply>,
     by_opcode: HashMap<u8, Reply>,
     queued: HashMap<u8, VecDeque<Reply>>,
+    computed: HashMap<u8, Handler>,
     pub log: Vec<Vec<u8>>,
 }
 
@@ -27,6 +30,12 @@ impl MockTransport {
 
     pub fn on_opcode(mut self, opcode: u8, reply: Reply) -> Self {
         self.by_opcode.insert(opcode, reply);
+        self
+    }
+
+    /// Computes the reply from the CDB, e.g. to return data that depends on the LBA.
+    pub fn compute(mut self, opcode: u8, f: impl FnMut(&[u8]) -> Reply + Send + 'static) -> Self {
+        self.computed.insert(opcode, Box::new(f));
         self
     }
 
@@ -53,6 +62,7 @@ impl DriveTransport for MockTransport {
         self.log.push(cdb.to_vec());
         let queued = self.queued.get_mut(&cdb[0]).and_then(VecDeque::pop_front);
         let reply = queued
+            .or_else(|| self.computed.get_mut(&cdb[0]).map(|f| f(cdb)))
             .or_else(|| self.by_cdb.get(cdb).cloned())
             .or_else(|| self.by_opcode.get(&cdb[0]).cloned())
             .unwrap_or(Reply::Check(Sense {

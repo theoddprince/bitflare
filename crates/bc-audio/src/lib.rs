@@ -5,6 +5,8 @@
 //! high-quality FFT resampler. Mono is duplicated to both channels; for more than two
 //! channels the first two (front left and right) are used.
 
+pub mod encode;
+
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;

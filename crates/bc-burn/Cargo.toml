@@ -9,4 +9,5 @@ bc-scsi.workspace = true
 bc-drive.workspace = true
 bc-fs.workspace = true
 bc-audio.workspace = true
+bc-meta.workspace = true
 thiserror.workspace = true

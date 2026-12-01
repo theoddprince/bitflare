@@ -120,6 +120,14 @@
 - **Disc-at-once writing** with ISRC codes, as CD players expect. A **simulation** mode rehearses the whole burn with the laser off.
 - **Audio and mixed-mode BIN/CUE images** burn the same way from the Disc Images page.
 
+### Rip Audio CD
+
+- **Secure mode:** every block is read twice, with the drive's cache flushed in between, and must match, with no C2 errors reported. Blocks that don't match are read again until two reads agree. Sectors that never do are listed in the log as suspicious rather than passed off as good.
+- **Read offset correction**, to the exact sample.
+- **AccurateRip:** each track's checksum is compared with other people's rips of the same CD (optional; sends only the disc's ID).
+- **Names** from the disc's CD-Text, or from MusicBrainz on request.
+- **FLAC or WAV** with tags, plus a cue sheet and a log with the CRC32 and AccurateRip checksums of every track.
+
 ### Erase Disc
 
 - **Quick or full erase** of CD-RW and DVD-RW.
@@ -163,8 +171,8 @@ Bitflare is in early alpha. The sidebar already shows every module, and the ones
 | Erase and format rewritable media | ✅ Available |
 | CD and DVD-R burning, ISO 9660 / Joliet, multi-session | ✅ Available |
 | Audio CD (WAV, FLAC, MP3, Ogg; audio BIN/CUE) | ✅ Available |
-| Rip Audio CD (secure mode, AccurateRip, FLAC) | ⏳ Next |
-| Copy Disc (1:1 CD, DVD, Blu-ray) | ⏳ Planned |
+| Rip Audio CD (secure mode, AccurateRip, FLAC) | ✅ Available |
+| Copy Disc (1:1 CD, DVD, Blu-ray) | ⏳ Next |
 | macOS drive support | ⏳ Planned |
 | Installers (MSI, `.dmg`, AppImage, `.deb`) | ⏳ Planned |
 
@@ -196,6 +204,8 @@ bitflare-cli format --no-spare --yes F:                         # format a BD-RE
 bitflare-cli burn-audio --gap 0 *.flac                         # gapless audio CD
 bitflare-cli burn-audio --simulate a.mp3 b.wav                  # rehearse with the laser off
 bitflare-cli audio-info song.mp3                                # length and tags
+bitflare-cli cd-info F:                                         # tracks, CD-Text, AccurateRip / MusicBrainz IDs
+bitflare-cli rip --offset 6 --musicbrainz --accuraterip --out D:\Music F:
 bitflare-cli eject F:
 bitflare-cli lock-test F:                            # check exclusive drive access (writes nothing)
 ```
@@ -234,7 +244,8 @@ crates/bc-drive   typed drive queries: inquiry, media profiles, disc and track i
                   TOC, capabilities, write speeds, copy-protection flags
 crates/bc-fs      the UDF 2.50 and ISO 9660 + Joliet builders, an ISO 9660 reader, cue sheets,
                   checksums, and the streamed image they produce
-crates/bc-audio   audio decoding (symphonia) and resampling (rubato) to CD audio
+crates/bc-audio   audio decoding (symphonia), resampling (rubato), FLAC (flacenc) and WAV writing
+crates/bc-meta    AccurateRip and MusicBrainz: disc IDs, checksums, lookups
 crates/bc-burn    the write engine: target checks, write modes (sequential, track-at-once,
                   incremental, overwrite), multi-session, verification; disc reading; erasing
 crates/bc-gui     the Bitflare desktop app (Slint): theme, custom widgets, icons, jobs
