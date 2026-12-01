@@ -11,8 +11,8 @@ Status: ✅ done · 🚧 in progress · ⏳ not started
 | 1 | [Disc Images](#m1-disc-images) | 0.2.0 | ✅ |
 | 2 | [Erase and Format](#m2-erase-and-format) | 0.3.0 | ✅ |
 | 3 | [CD and DVD-R burning, ISO 9660 / Joliet](#m3-cd-and-dvd-r-burning-iso-9660--joliet) | 0.4.0 | ✅ |
-| 4 | [Audio CD](#m4-audio-cd) | 0.5.0 | 🚧 |
-| 5 | [Rip Audio CD](#m5-rip-audio-cd) | 0.6.0 | ⏳ |
+| 4 | [Audio CD](#m4-audio-cd) | 0.5.0 | ✅ |
+| 5 | [Rip Audio CD](#m5-rip-audio-cd) | 0.6.0 | 🚧 |
 | 6 | [Copy Disc](#m6-copy-disc) | 0.7.0 | ⏳ |
 | 7 | [macOS drive support](#m7-macos-drive-support) | 0.8.0 | ⏳ |
 | 8 | [Installers and 1.0](#m8-installers-and-10) | 1.0.0 | ⏳ |
@@ -79,11 +79,18 @@ second session onto an open disc.
 
 Replaces the "Audio CD" placeholder page.
 
-- [ ] Decode WAV, FLAC, MP3 and OGG; resample to 44.1 kHz / 16-bit stereo.
-- [ ] Disc-at-once raw writing (SEND CUE SHEET, 2352-byte sectors), pauses between tracks, gapless.
-- [ ] CD-Text (album, artist, titles) and ISRC.
-- [ ] Track list with reordering and total time against 74 / 80 minutes.
-- [ ] Burn audio and mixed-mode BIN/CUE images.
+- [x] Decode WAV, FLAC, MP3 and OGG; resample to 44.1 kHz / 16-bit stereo (new `bc-audio` crate).
+- [x] Disc-at-once raw writing (SEND CUE SHEET, 2352-byte sectors), pauses between tracks, gapless.
+- [x] ISRC codes in the cue sheet. Simulation (test write) mode.
+- [ ] CD-Text. Writing it means sending R-W subchannel packs in the lead-in, which differs
+      between drives and cannot be checked without hardware; postponed until it can be tested.
+- [x] Track list with reordering and total time against 74 / 80 minutes.
+- [x] Burn audio and mixed-mode BIN/CUE images (AUDIO and MODE1 tracks).
+
+Verified: decoding of real files (a 48 kHz MP3 with tags, a 22 kHz WAV), passthrough is
+sample-exact, resampled output has the exact expected length. Cue sheet bytes are unit
+tested. Still to do on hardware: a simulated and a real audio CD burn. Pregap audio stored in
+a BIN (between INDEX 00 and 01) is replaced by silence.
 
 ## M5: Rip Audio CD
 

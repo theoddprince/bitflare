@@ -209,6 +209,8 @@ pub enum BurnSource {
     Compilation { sources: Vec<PathBuf>, label: String, fs: FileSystem },
     /// An existing image file, already opened.
     ImageFile(bc_fs::image_file::ImageFile),
+    /// Audio files, decoded and burned disc-at-once.
+    Audio { sources: Vec<bc_burn::dao::AudioSource> },
 }
 
 pub fn run_burn(
@@ -218,12 +220,22 @@ pub fn run_burn(
     dev: DevicePath,
     source: BurnSource,
     settings: BurnSettings,
+    simulate: bool,
 ) {
     std::thread::spawn(move || {
         let mut job = JobUi::new(weak, state);
         let mut drive = match bc_drive::Drive::open(&dev.path) {
             Ok(d) => d,
             Err(e) => return job.finish(false, format!("Cannot open drive {}: {e}", dev.label), false),
+        };
+        let dao = bc_burn::dao::DaoSettings { write_kbs: settings.write_kbs, test_write: simulate };
+        let source = match source {
+            BurnSource::Audio { sources } => return run_dao(job, drive, DaoSource::Files(sources), dao, cancel),
+            BurnSource::ImageFile(f) if f.audio.is_some() => {
+                job.log(format!("{}: {} ({})", f.format.name(), f.path.display(), f.note));
+                return run_dao(job, drive, DaoSource::Layout(f.audio.expect("checked")), dao, cancel);
+            }
+            other => other,
         };
         let tracks: Vec<bc_fs::Image> = match source {
             BurnSource::Compilation { sources, label, fs } => {
@@ -243,6 +255,7 @@ pub fn run_burn(
                 job.log(format!("{}: {} ({})", f.format.name(), f.path.display(), f.note));
                 std::iter::once(f.image).chain(f.extra_tracks).collect()
             }
+            BurnSource::Audio { .. } => unreachable!("handled above"),
         };
         let refs: Vec<&bc_fs::Image> = tracks.iter().collect();
         let mut writing_started = false;
@@ -448,4 +461,50 @@ pub fn run_erase(weak: Weak<AppWindow>, state: Shared, cancel: Arc<AtomicBool>, 
             }
         }
     });
+}
+
+enum DaoSource {
+    Files(Vec<bc_burn::dao::AudioSource>),
+    Layout(bc_fs::cd::CdLayout),
+}
+
+/// Disc-at-once CD burn: decodes audio files first when needed.
+fn run_dao(mut job: JobUi, mut drive: bc_drive::Drive, source: DaoSource, settings: bc_burn::dao::DaoSettings, cancel: Arc<AtomicBool>) {
+    let mut writing_started = false;
+    let mut on_event = |job: &mut JobUi, e: Event| match e {
+        Event::Phase(p) => {
+            writing_started |= p == bc_burn::Phase::Writing;
+            job.phase(p.label(), 0);
+        }
+        Event::Progress { done, total } if job.view.phase == bc_burn::Phase::Decoding.label() => job.fraction(done, total),
+        Event::Progress { done, total } => job.progress(done * 2352, total * 2352),
+        Event::Log(l) => job.log(l),
+    };
+    let (layout, _decoded) = match source {
+        DaoSource::Layout(l) => (l, None),
+        DaoSource::Files(files) => {
+            match bc_burn::dao::prepare_audio(&files, None, None, &std::env::temp_dir(), &cancel, &mut |e| on_event(&mut job, e)) {
+                Ok((l, d)) => (l, Some(d)),
+                Err(BurnError::Cancelled) => return job.finish(false, "Cancelled while decoding; nothing was written.".into(), false),
+                Err(e) => {
+                    job.log(format!("Error: {e}"));
+                    return job.finish(false, e.to_string(), false);
+                }
+            }
+        }
+    };
+    let result = bc_burn::dao::burn_dao(&mut drive, &layout, &settings, &cancel, &mut |e| on_event(&mut job, e));
+    drop(drive);
+    match result {
+        Ok(()) if settings.test_write => job.finish(true, "Simulation finished without errors. The disc is still blank; burn again without simulation to write it.".into(), false),
+        Ok(()) => job.finish(true, "Audio CD written successfully.".into(), true),
+        Err(BurnError::Cancelled) => {
+            let msg = if writing_started { "Burning was cancelled. The CD is incomplete." } else { "Cancelled before anything was written." };
+            job.finish(false, msg.into(), false);
+        }
+        Err(e) => {
+            job.log(format!("Error: {e}"));
+            job.finish(false, e.to_string(), false);
+        }
+    }
 }

@@ -22,9 +22,9 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Clippy
-        run: cargo clippy -p bc-scsi -p bc-drive -p bc-fs -p bc-burn -p bc-cli --all-targets
+        run: cargo clippy -p bc-scsi -p bc-drive -p bc-fs -p bc-audio -p bc-burn -p bc-cli --all-targets
       - name: Test
-        run: cargo test -p bc-scsi -p bc-drive -p bc-fs -p bc-burn -p bc-cli
+        run: cargo test -p bc-scsi -p bc-drive -p bc-fs -p bc-audio -p bc-burn -p bc-cli
 
   app:
     name: Desktop app (Windows)

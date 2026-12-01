@@ -1,5 +1,6 @@
 //! Disc filesystem builders, existing image files, and the streamed image they produce.
 
+pub mod cd;
 pub mod checksum;
 pub mod cue;
 pub mod image;

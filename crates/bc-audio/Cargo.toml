@@ -1,0 +1,10 @@
+[package]
+name = "bc-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rubato = "5.1.0"
+symphonia = { version = "0.6.1", features = ["mp3", "flac", "wav", "vorbis", "ogg", "pcm"] }
+thiserror.workspace = true

@@ -25,6 +25,7 @@ pub mod op {
     pub const READ_DISC_STRUCTURE: u8 = 0xAD;
     pub const READ_CD: u8 = 0xBE;
     pub const BLANK: u8 = 0xA1;
+    pub const SEND_CUE_SHEET: u8 = 0x5D;
 }
 
 pub fn test_unit_ready() -> [u8; 6] {
@@ -240,6 +241,12 @@ pub fn mode_sense_10(page: u8, alloc: u16) -> [u8; 10] {
 pub fn mode_select_10(len: u16) -> [u8; 10] {
     let l = len.to_be_bytes();
     [op::MODE_SELECT_10, 0x10, 0, 0, 0, 0, 0, l[0], l[1], 0]
+}
+
+/// SEND CUE SHEET: the disc-at-once layout, `len` bytes of 8-byte entries.
+pub fn send_cue_sheet(len: u32) -> [u8; 10] {
+    let l = len.to_be_bytes();
+    [op::SEND_CUE_SHEET, 0, 0, 0, 0, 0, l[1], l[2], l[3], 0]
 }
 
 pub mod media_type {

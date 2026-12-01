@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::cd::{CdLayout, CdTrack, RawChunk, TrackKind};
 use crate::cue::{self, TrackMode};
 use crate::image::{Chunk, Image, SECTOR};
 
@@ -40,6 +41,9 @@ pub struct ImageFile {
     pub extra_tracks: Vec<Image>,
     /// Extra facts worth telling the user, such as "track 1, MODE1/2352".
     pub note: String,
+    /// Set for BIN/CUE images with audio tracks, which are burned disc-at-once to a CD;
+    /// `image` is then empty.
+    pub audio: Option<CdLayout>,
 }
 
 impl ImageFile {
@@ -49,11 +53,17 @@ impl ImageFile {
 
     /// Bytes of user data across all tracks.
     pub fn bytes(&self) -> u64 {
-        self.tracks().iter().map(|t| t.bytes()).sum()
+        match &self.audio {
+            Some(l) => l.bytes(),
+            None => self.tracks().iter().map(|t| t.bytes()).sum(),
+        }
     }
 
     /// The user data of every track, one after another (for checksums).
-    pub fn reader(&self) -> impl std::io::Read + '_ {
+    pub fn reader(&self) -> Box<dyn std::io::Read + '_> {
+        if let Some(l) = &self.audio {
+            return Box::new(l.reader());
+        }
         self.tracks()
             .into_iter()
             .map(|t| Box::new(t.reader()) as Box<dyn std::io::Read + '_>)
@@ -98,13 +108,17 @@ fn open_iso(path: &Path) -> Result<ImageFile, ImageFileError> {
         image,
         extra_tracks: Vec::new(),
         note,
+        audio: None,
     })
 }
 
 fn open_cue(path: &Path) -> Result<ImageFile, ImageFileError> {
     let text = std::fs::read(path).map_err(io_err(path))?;
     let sheet = cue::parse(&String::from_utf8_lossy(&text))?;
-    let later = "It needs raw CD writing, which arrives with Audio CD support.";
+    if sheet.tracks().any(|t| t.mode.is_audio()) {
+        return open_audio_cue(path, &sheet);
+    }
+    let later = "Only MODE1 data tracks can be burned; MODE2 (CD-ROM XA) is not supported.";
     let mut images = Vec::new();
     let mut modes = Vec::new();
     for file in &sheet.files {
@@ -117,9 +131,6 @@ fn open_cue(path: &Path) -> Result<ImageFile, ImageFileError> {
             let (stride, skip) = match track.mode {
                 TrackMode::Mode1_2048 => (2048, 0),
                 TrackMode::Mode1_2352 => (2352, 16),
-                TrackMode::Audio => {
-                    return Err(ImageFileError::Unsupported(format!("This BIN/CUE image contains audio tracks. {later}")));
-                }
                 ref m => return Err(ImageFileError::Unsupported(format!("Track {} uses mode {m}. {later}", track.number))),
             };
             let offset = track.start().unwrap_or(0) as u64 * stride;
@@ -158,6 +169,81 @@ fn open_cue(path: &Path) -> Result<ImageFile, ImageFileError> {
         image,
         extra_tracks,
         note,
+        audio: None,
+    })
+}
+
+/// Audio and mixed-mode BIN/CUE: every track becomes part of a disc-at-once layout. Pregap
+/// audio stored in the BIN (between INDEX 00 and 01) is replaced by silence of the same length.
+fn open_audio_cue(path: &Path, sheet: &cue::CueSheet) -> Result<ImageFile, ImageFileError> {
+    let mut layout = CdLayout {
+        title: sheet.title.clone(),
+        performer: sheet.performer.clone(),
+        ..Default::default()
+    };
+    let mut counts = (0, 0);
+    for file in &sheet.files {
+        if file.file_type != "BINARY" && file.file_type != "WAVE" {
+            return Err(ImageFileError::Unsupported(format!("Cue FILE type {} is not supported.", file.file_type)));
+        }
+        let bin = path.parent().unwrap_or(Path::new(".")).join(&file.name);
+        let bin_len = std::fs::metadata(&bin).map_err(io_err(&bin))?.len();
+        // WAVE files: skip the 44-byte header of a canonical PCM WAV.
+        let header = if file.file_type == "WAVE" { 44 } else { 0 };
+        for (i, track) in file.tracks.iter().enumerate() {
+            let (kind, stride, skip) = match track.mode {
+                TrackMode::Audio => (TrackKind::Audio, 2352, 0),
+                TrackMode::Mode1_2352 => (TrackKind::Data, 2352, 16),
+                TrackMode::Mode1_2048 => (TrackKind::Data, 2048, 0),
+                ref m => {
+                    return Err(ImageFileError::Unsupported(format!(
+                        "Track {} uses mode {m}; only AUDIO and MODE1 tracks are supported.",
+                        track.number
+                    )));
+                }
+            };
+            let start = track.start().unwrap_or(0) as u64;
+            let index0 = track.indexes.iter().find(|(n, _)| *n == 0).map(|(_, f)| *f as u64).unwrap_or(start);
+            let end = match file.tracks.get(i + 1) {
+                Some(next) => next.indexes.iter().map(|(_, f)| *f).min().unwrap_or(0) as u64 * stride,
+                None => bin_len - header,
+            };
+            let offset = header + start * stride;
+            let sectors = if kind == TrackKind::Audio {
+                end.saturating_sub(start * stride).div_ceil(stride)
+            } else {
+                end.saturating_sub(start * stride) / stride
+            };
+            if sectors == 0 {
+                return Err(ImageFileError::Unsupported(format!("Track {} holds no sectors.", track.number)));
+            }
+            match kind {
+                TrackKind::Audio => counts.0 += 1,
+                TrackKind::Data => counts.1 += 1,
+            }
+            layout.tracks.push(CdTrack {
+                kind,
+                pregap: (start - index0) as u32 + track.pregap,
+                body: vec![RawChunk::File { path: bin.clone(), offset, stride, skip, sectors }],
+                isrc: track.isrc.clone(),
+                title: track.title.clone(),
+                performer: track.performer.clone(),
+            });
+        }
+    }
+    layout.normalize();
+    let minutes = layout.audio_seconds() / 60.0;
+    let note = match counts {
+        (a, 0) => format!("audio CD, {a} tracks, {minutes:.1} minutes; needs a CD-R or CD-RW"),
+        (a, d) => format!("mixed-mode CD, {d} data and {a} audio tracks, {minutes:.1} minutes; needs a CD-R or CD-RW"),
+    };
+    Ok(ImageFile {
+        path: path.to_path_buf(),
+        format: ImageFormat::BinCue,
+        image: Image::default(),
+        extra_tracks: Vec::new(),
+        note,
+        audio: Some(layout),
     })
 }
 
@@ -228,11 +314,23 @@ mod tests {
     }
 
     #[test]
-    fn audio_cue_is_refused_with_reason() {
+    fn audio_cue_becomes_a_cd_layout() {
         let d = temp("audio");
-        std::fs::write(d.join("a.cue"), "FILE a.bin BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n").unwrap();
-        let e = open(&d.join("a.cue")).unwrap_err();
-        assert!(e.to_string().contains("audio"));
+        std::fs::write(d.join("a.bin"), vec![1u8; 2352 * 300 + 100]).unwrap();
+        std::fs::write(
+            d.join("a.cue"),
+            "TITLE \"Album\"\nFILE a.bin BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nISRC USABC1234567\nINDEX 00 00:02:00\nINDEX 01 00:03:00\n",
+        )
+        .unwrap();
+        let f = open(&d.join("a.cue")).unwrap();
+        let l = f.audio.as_ref().unwrap();
+        assert_eq!(l.title.as_deref(), Some("Album"));
+        let t: Vec<_> = l.tracks.iter().map(|t| (t.pregap, t.body_sectors())).collect();
+        // Track 1 gets the mandatory 2 s pregap; track 2 keeps its 1 s pregap as silence and
+        // its body rounds the 100 trailing bytes up to a sector.
+        assert_eq!(t, [(150, 150), (75, 76)]);
+        assert_eq!(l.tracks[1].isrc.as_deref(), Some("USABC1234567"));
+        assert!(f.note.starts_with("audio CD, 2 tracks"));
         std::fs::remove_dir_all(d).unwrap();
     }
 }

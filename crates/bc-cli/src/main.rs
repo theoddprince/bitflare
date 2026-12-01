@@ -61,7 +61,22 @@ enum Cmd {
         #[arg(long)]
         no_finalize: bool,
     },
-    /// Burn an image file (.iso, or a data .cue; several tracks need a CD) to the inserted disc
+    /// Burn an audio CD from WAV, FLAC, MP3 or Ogg Vorbis files, in the order given
+    BurnAudio {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        #[arg(long)]
+        drive: Option<String>,
+        /// Seconds of silence between tracks
+        #[arg(long, default_value_t = 2.0)]
+        gap: f64,
+        #[arg(long)]
+        speed: Option<f64>,
+        /// Rehearse the burn with the laser off; the disc stays blank
+        #[arg(long)]
+        simulate: bool,
+    },
+    /// Burn an image file (.iso, or a .cue with data and/or audio tracks) to the inserted disc
     BurnImage {
         image: PathBuf,
         /// Drive (e.g. E:, /dev/sr0). Defaults to the only drive present.
@@ -76,6 +91,9 @@ enum Cmd {
         /// Leave the disc appendable instead of finalizing it
         #[arg(long)]
         no_finalize: bool,
+        /// Audio BIN/CUE only: rehearse the burn with the laser off
+        #[arg(long)]
+        simulate: bool,
     },
     /// Read a data disc (DVD, Blu-ray, data CD) into an .iso file
     ReadImage {
@@ -107,6 +125,11 @@ enum Cmd {
         #[arg(long)]
         yes: bool,
     },
+    /// Show the length and tags of audio files, decoding each once to check it
+    AudioInfo {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
     /// List the files inside an ISO 9660 / Joliet image
     LsImage { image: PathBuf },
     /// Print the SHA-256 of an image file, or of the disc in a drive
@@ -130,6 +153,7 @@ fn main() -> Result<()> {
         Cmd::Load { drive } => Ok(Drive::open(&resolve(drive)?)?.load()?),
         Cmd::MakeImage { label, fs, output, sources } => make_image(&label, fs, &output, &sources),
         Cmd::LsImage { image } => ls_image(&image),
+        Cmd::AudioInfo { files } => audio_info(&files),
         Cmd::Burn {
             sources,
             label,
@@ -145,7 +169,15 @@ fn main() -> Result<()> {
             speed,
             no_verify,
             no_finalize,
-        } => burn_image(&image, &resolve(drive)?, speed, !no_verify, !no_finalize),
+            simulate,
+        } => burn_image(&image, &resolve(drive)?, speed, !no_verify, !no_finalize, simulate),
+        Cmd::BurnAudio {
+            files,
+            drive,
+            gap,
+            speed,
+            simulate,
+        } => burn_audio(&files, &resolve(drive)?, gap, speed, simulate),
         Cmd::ReadImage { output, drive } => read_image(&output, &resolve(drive)?),
         Cmd::Checksum { target } => checksum(&target),
         Cmd::Erase { drive, full, yes } => erase(&resolve(drive)?, full, true, yes),
@@ -252,10 +284,40 @@ fn burn_files(sources: &[PathBuf], label: &str, fs: FileSystem, drive: &str, spe
     Ok(())
 }
 
-fn burn_image(path: &Path, drive: &str, speed: Option<f64>, verify: bool, finalize: bool) -> Result<()> {
+fn burn_audio(files: &[PathBuf], drive: &str, gap: f64, speed: Option<f64>, simulate: bool) -> Result<()> {
+    use bc_burn::dao::{self, AudioSource, DaoSettings};
+    let mut sources = Vec::new();
+    for f in files {
+        let info = bc_audio::probe(f)?;
+        println!("{:>6.1} s  {}", info.seconds(), f.display());
+        sources.push(AudioSource {
+            path: f.clone(),
+            title: info.title,
+            performer: info.artist,
+            pregap: (gap * 75.0).round() as u32,
+        });
+    }
+    let mut d = Drive::open(drive).with_context(|| format!("opening {drive}"))?;
+    let cancel = AtomicBool::new(false);
+    let (layout, _decoded) = dao::prepare_audio(&sources, None, None, &std::env::temp_dir(), &cancel, &mut printer())?;
+    let settings = DaoSettings { write_kbs: speed_kbs(&mut d, speed)?, test_write: simulate };
+    dao::burn_dao(&mut d, &layout, &settings, &cancel, &mut printer())?;
+    println!("
+Done.");
+    Ok(())
+}
+
+fn burn_image(path: &Path, drive: &str, speed: Option<f64>, verify: bool, finalize: bool, simulate: bool) -> Result<()> {
     let file = bc_fs::image_file::open(path)?;
     println!("{}: {} ({})", file.format.name(), path.display(), file.note);
     let mut d = Drive::open(drive).with_context(|| format!("opening {drive}"))?;
+    if let Some(layout) = &file.audio {
+        let settings = bc_burn::dao::DaoSettings { write_kbs: speed_kbs(&mut d, speed)?, test_write: simulate };
+        bc_burn::dao::burn_dao(&mut d, layout, &settings, &AtomicBool::new(false), &mut printer())?;
+        println!("
+Done. Audio tracks cannot be verified byte for byte, so no verification was run.");
+        return Ok(());
+    }
     let settings = BurnSettings { write_kbs: speed_kbs(&mut d, speed)?, finalize, verify };
     bc_burn::burn_tracks(&mut d, &file.tracks(), &settings, &AtomicBool::new(false), &mut printer())?;
     println!("\nDone{}.", if verify { ", verified" } else { "" });
@@ -316,6 +378,31 @@ fn checksum(target: &str) -> Result<()> {
         let s = bc_burn::read::read_disc(&mut d, &mut std::io::sink(), &AtomicBool::new(false), &mut printer())?;
         println!("
 {}  {target} ({} sectors)", s.sha256, s.sectors);
+    }
+    Ok(())
+}
+
+fn audio_info(files: &[PathBuf]) -> Result<()> {
+    for f in files {
+        let i = bc_audio::probe(f)?;
+        let started = std::time::Instant::now();
+        let bytes = bc_audio::decode_to_cd(f, &mut std::io::sink(), &|| false, &mut |_| {})?;
+        let decoded = bytes.div_ceil(bc_audio::SECTOR_BYTES);
+        println!("{}", f.display());
+        println!(
+            "  {} Hz, {} ch, {:.2} s ({} sectors; decoded {} sectors in {:.1} s)",
+            i.sample_rate,
+            i.channels,
+            i.seconds(),
+            i.sectors,
+            decoded,
+            started.elapsed().as_secs_f64()
+        );
+        for (k, v) in [("title", &i.title), ("artist", &i.artist), ("album", &i.album)] {
+            if let Some(v) = v {
+                println!("  {k}: {v}");
+            }
+        }
     }
     Ok(())
 }
