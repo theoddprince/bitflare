@@ -20,6 +20,7 @@ pub mod op {
     pub const GET_EVENT_STATUS_NOTIFICATION: u8 = 0x4A;
     pub const READ_DISC_INFORMATION: u8 = 0x51;
     pub const READ_TRACK_INFORMATION: u8 = 0x52;
+    pub const MODE_SELECT_10: u8 = 0x55;
     pub const MODE_SENSE_10: u8 = 0x5A;
     pub const READ_DISC_STRUCTURE: u8 = 0xAD;
     pub const READ_CD: u8 = 0xBE;
@@ -233,6 +234,12 @@ pub fn read_track_information(track: u32, alloc: u16) -> [u8; 10] {
 pub fn mode_sense_10(page: u8, alloc: u16) -> [u8; 10] {
     let a = alloc.to_be_bytes();
     [op::MODE_SENSE_10, 0x08, page & 0x3F, 0, 0, 0, 0, a[0], a[1], 0]
+}
+
+/// MODE SELECT(10) with PF=1. `len` is the parameter list length (header plus pages).
+pub fn mode_select_10(len: u16) -> [u8; 10] {
+    let l = len.to_be_bytes();
+    [op::MODE_SELECT_10, 0x10, 0, 0, 0, 0, 0, l[0], l[1], 0]
 }
 
 pub mod media_type {

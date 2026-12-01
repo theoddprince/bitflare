@@ -46,8 +46,8 @@
 <table>
   <tr>
     <td width="25%" valign="top">
-      <h3>🔥 Blu-ray and DVD</h3>
-      Burns BD-R, BD-RE, DVD+R, DVD+R DL and DVD+RW, at the write speeds your drive reports for the disc that is actually inserted.
+      <h3>🔥 Blu-ray, DVD and CD</h3>
+      Burns BD-R, BD-RE, DVD±R, DVD±R DL, DVD±RW, DVD-RAM, CD-R and CD-RW, at the write speeds your drive reports for the disc that is actually inserted.
     </td>
     <td width="25%" valign="top">
       <h3>✅ Verified, byte for byte</h3>
@@ -74,6 +74,8 @@
   - no 4 GB file-size limit;
   - long Unicode file names;
   - readable on Windows, macOS, Linux and Blu-ray players.
+- **ISO 9660 + Joliet**, for CDs and the widest compatibility: Unicode names up to 64 characters, and files over 4 GB stored as several extents. Chosen automatically when a CD is inserted.
+- **Multi-session:** leave **Finalize** off and add more files later. The new session keeps the files already on the disc, and newer files replace older ones with the same name.
 - **Clear hints** under the capacity bar: ready to burn, doesn't fit, disc finalized, or no disc inserted.
 
 ### Burning
@@ -106,7 +108,7 @@
 ### Disc images
 
 - **Save as Image** writes the exact disc layout to an `.iso` file instead of a disc. You can mount it in Windows to check it before burning, or burn it later.
-- **Burn an image** (`.iso`, or a BIN/CUE with a single data track) on the **Disc Images** page, with the same speed list, verify and finalize options as a data disc.
+- **Burn an image** (`.iso`, or a BIN/CUE with data tracks; several tracks need a CD) on the **Disc Images** page, and see the files inside an ISO before burning it, with the same speed list, verify and finalize options as a data disc.
 - **Create an image from a disc:** reads a data DVD, Blu-ray or single-track data CD sector by sector into an `.iso`, retrying weak sectors and naming the exact sector if one cannot be read.
 - **SHA-256 checksums** of image files and of discs, so you can prove a copy is identical.
 - **Streaming:** images and burns are produced on the fly from your files. A 50 GB compilation never needs 50 GB of temporary space.
@@ -131,11 +133,11 @@
 | Media | Burn | Notes |
 |---|---|---|
 | **BD-R** | ✅ | Tested on real hardware: 22.9 GB written, finalized and verified. |
-| **BD-RE** | ✅ | Must be formatted. |
+| **BD-RE** | ✅ | Must be formatted (Erase Disc page). |
 | **DVD+R / DVD+R DL** | ✅ | |
-| **DVD+RW** | ✅ | |
-| **DVD-R / DVD-RW** | ⏳ | Needs the write-parameters page; planned. |
-| **CD-R / CD-RW** | ⏳ | Track-at-once and disc-at-once writing; planned with audio CD support. |
+| **DVD+RW, DVD-RAM** | ✅ | |
+| **DVD-R / DVD-R DL / DVD-RW** | ✅ | Incremental recording; not yet tested on real media. |
+| **CD-R / CD-RW** | ✅ | Data, track-at-once; not yet tested on real media. Audio CDs come with the Audio CD milestone. |
 | **Commercial DVD-Video / Blu-ray** | 🚫 | Copy-protected discs (CSS, AACS, BD+) are detected and never copied. |
 
 ## Roadmap
@@ -152,8 +154,8 @@ Bitflare is in early alpha. The sidebar already shows every module, and the ones
 | Drive & Disc Info | ✅ Available |
 | Disc Images: burn ISO and single-track BIN/CUE, create ISO from disc, checksums | ✅ Available |
 | Erase and format rewritable media | ✅ Available |
-| CD and DVD-R burning, ISO 9660 / Joliet | ⏳ Next |
-| Audio CD (WAV, FLAC, MP3, CD-Text) | ⏳ Planned |
+| CD and DVD-R burning, ISO 9660 / Joliet, multi-session | ✅ Available |
+| Audio CD (WAV, FLAC, MP3, CD-Text) | ⏳ Next |
 | Rip Audio CD (secure mode, AccurateRip, FLAC) | ⏳ Planned |
 | Copy Disc (1:1 CD, DVD, Blu-ray) | ⏳ Planned |
 | macOS drive support | ⏳ Planned |
@@ -174,6 +176,9 @@ bitflare "D:\Photos" "D:\Videos\trip.mp4"  # open the app with these items in th
 bitflare-cli drives                                  # list optical drives
 bitflare-cli info F:                                 # drive features, disc, speeds, burn readiness
 bitflare-cli make-image --label "Backup" out.iso D:\Docs D:\Photos   # build a UDF 2.50 image
+bitflare-cli make-image --fs iso out.iso D:\Docs                # ...or ISO 9660 + Joliet
+bitflare-cli ls-image out.iso                                   # list the files in an ISO image
+bitflare-cli burn --fs iso --no-finalize D:\Docs               # burn files; leave the disc open for more
 bitflare-cli burn-image --speed 4 backup.iso                    # burn an .iso or data .cue, then verify
 bitflare-cli read-image disc.iso                                # save a data disc as an .iso
 bitflare-cli checksum disc.iso                                  # SHA-256 of an image file...
@@ -217,10 +222,10 @@ crates/bc-scsi    raw MMC/SCSI access: CDB builders, sense decoding, the DriveTr
                   backends for Windows (SPTI) and Linux (SG_IO), and a mock transport for tests
 crates/bc-drive   typed drive queries: inquiry, media profiles, disc and track information,
                   TOC, capabilities, write speeds, copy-protection flags
-crates/bc-fs      the UDF 2.50 builder (metadata partition, mirror, extended file entries)
-                  and the streamed image it produces
-crates/bc-burn    the write engine: target checks, speed, sequential writing, flush,
-                  close/finalize, read-back verification
+crates/bc-fs      the UDF 2.50 and ISO 9660 + Joliet builders, an ISO 9660 reader, cue sheets,
+                  checksums, and the streamed image they produce
+crates/bc-burn    the write engine: target checks, write modes (sequential, track-at-once,
+                  incremental, overwrite), multi-session, verification; disc reading; erasing
 crates/bc-gui     the Bitflare desktop app (Slint): theme, custom widgets, icons, jobs
 crates/bc-cli     the bitflare-cli diagnostic tool
 ```

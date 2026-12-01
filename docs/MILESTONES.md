@@ -10,8 +10,8 @@ Status: ✅ done · 🚧 in progress · ⏳ not started
 |---|---|---|---|
 | 1 | [Disc Images](#m1-disc-images) | 0.2.0 | ✅ |
 | 2 | [Erase and Format](#m2-erase-and-format) | 0.3.0 | ✅ |
-| 3 | [CD and DVD-R burning, ISO 9660 / Joliet](#m3-cd-and-dvd-r-burning-iso-9660--joliet) | 0.4.0 | 🚧 |
-| 4 | [Audio CD](#m4-audio-cd) | 0.5.0 | ⏳ |
+| 3 | [CD and DVD-R burning, ISO 9660 / Joliet](#m3-cd-and-dvd-r-burning-iso-9660--joliet) | 0.4.0 | ✅ |
+| 4 | [Audio CD](#m4-audio-cd) | 0.5.0 | 🚧 |
 | 5 | [Rip Audio CD](#m5-rip-audio-cd) | 0.6.0 | ⏳ |
 | 6 | [Copy Disc](#m6-copy-disc) | 0.7.0 | ⏳ |
 | 7 | [macOS drive support](#m7-macos-drive-support) | 0.8.0 | ⏳ |
@@ -59,13 +59,21 @@ drive. The format type and subtype choices follow MMC-6 and are covered by mock 
 
 Burn data to every common recordable disc type.
 
-- [ ] MODE SELECT(10) and the write parameters page (05h).
-- [ ] CD-R / CD-RW data burning, track-at-once and session-at-once.
-- [ ] DVD-R / DVD-RW (sequential) and DVD-R DL, disc-at-once and incremental.
-- [ ] ISO 9660 + Joliet file system builder (for CDs and maximum compatibility), selectable on the Data Disc page.
-- [ ] ISO 9660 / UDF image reader, used to browse image contents on the Disc Images page.
-- [ ] Burn BIN/CUE images with several data tracks.
-- [ ] Multi-session: append a new session to an appendable disc.
+- [x] MODE SELECT(10) and the write parameters page (05h).
+- [x] CD-R / CD-RW data burning, track-at-once.
+- [x] DVD-R / DVD-RW (sequential) and DVD-R DL, incremental recording. Restricted-overwrite DVD-RW and DVD-RAM are written in place.
+- [x] ISO 9660 + Joliet file system builder (for CDs and maximum compatibility), selectable on the Data Disc page. Files over 4 GiB use several extents.
+- [x] ISO 9660 / Joliet reader, used to browse image contents on the Disc Images page (`bitflare-cli ls-image`).
+- [x] Burn BIN/CUE images with several MODE1 data tracks (to CD).
+- [x] Multi-session: append a new ISO 9660 session to an open disc, keeping the previous session's files.
+
+Moved to M4: session-at-once / disc-at-once writing (SEND CUE SHEET), which audio CDs need
+anyway. Not done: browsing UDF-only images (needs a UDF reader); DVD-R disc-at-once.
+
+Verified: ISO images mounted with Windows' own CDFS driver match their sources byte for byte,
+including Unicode names, a name shortened to the 64-character Joliet limit, an empty file and
+a 4.5 GB file stored in two extents. Still to do on hardware: burn a CD-R, a DVD-R and a
+second session onto an open disc.
 
 ## M4: Audio CD
 

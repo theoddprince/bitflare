@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use bc_burn::{BurnError, BurnSettings, Event};
+use bc_fs::iso9660::{self, IsoOptions};
 use bc_fs::udf::{self, UdfOptions};
 use bc_scsi::DevicePath;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
@@ -149,11 +150,51 @@ pub fn begin(ui: &AppWindow, state: &Shared, title: &str, is_burn: bool) -> Arc<
     cancel
 }
 
-fn build_image(job: &mut JobUi, sources: &[PathBuf], label: &str) -> Result<bc_fs::Image, String> {
+/// The file system a compilation is laid out with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileSystem {
+    Udf,
+    Iso,
+}
+
+impl FileSystem {
+    pub fn name(self) -> &'static str {
+        match self {
+            FileSystem::Udf => "UDF 2.50",
+            FileSystem::Iso => "ISO 9660 + Joliet",
+        }
+    }
+}
+
+fn build_image(
+    job: &mut JobUi,
+    sources: &[PathBuf],
+    label: &str,
+    fs: FileSystem,
+    append: Option<bc_burn::AppendInfo>,
+) -> Result<bc_fs::Image, String> {
     job.phase("Building file system", 0);
-    let img = udf::build(sources, &UdfOptions::new(label)).map_err(|e| e.to_string())?;
+    let img = match fs {
+        FileSystem::Udf => udf::build(sources, &UdfOptions::new(label)),
+        FileSystem::Iso => {
+            let mut opts = IsoOptions::new(label);
+            if let Some(a) = append {
+                job.log(format!(
+                    "The disc is open: the new session starts at sector {} and keeps the {} items of \"{}\"",
+                    a.start_lba,
+                    a.previous.len(),
+                    a.previous_label
+                ));
+                opts.start_lba = a.start_lba;
+                opts.previous = a.previous;
+            }
+            iso9660::build(sources, &opts)
+        }
+    }
+    .map_err(|e| e.to_string())?;
     job.log(format!(
-        "UDF 2.50 volume \"{}\": {} files, {} folders, {}",
+        "{} volume \"{}\": {} new files, {} folders, {}",
+        fs.name(),
         label,
         img.files,
         img.directories.saturating_sub(1),
@@ -164,8 +205,8 @@ fn build_image(job: &mut JobUi, sources: &[PathBuf], label: &str) -> Result<bc_f
 
 /// What a burn job writes to disc.
 pub enum BurnSource {
-    /// Files and folders, laid out as a new UDF volume.
-    Compilation { sources: Vec<PathBuf>, label: String },
+    /// Files and folders, laid out as a new volume.
+    Compilation { sources: Vec<PathBuf>, label: String, fs: FileSystem },
     /// An existing image file, already opened.
     ImageFile(bc_fs::image_file::ImageFile),
 }
@@ -180,22 +221,32 @@ pub fn run_burn(
 ) {
     std::thread::spawn(move || {
         let mut job = JobUi::new(weak, state);
-        let img = match source {
-            BurnSource::Compilation { sources, label } => match build_image(&mut job, &sources, &label) {
-                Ok(i) => i,
-                Err(e) => return job.finish(false, format!("Could not prepare the disc: {e}"), false),
-            },
-            BurnSource::ImageFile(f) => {
-                job.log(format!("{}: {} ({})", f.format.name(), f.path.display(), f.note));
-                f.image
-            }
-        };
         let mut drive = match bc_drive::Drive::open(&dev.path) {
             Ok(d) => d,
             Err(e) => return job.finish(false, format!("Cannot open drive {}: {e}", dev.label), false),
         };
+        let tracks: Vec<bc_fs::Image> = match source {
+            BurnSource::Compilation { sources, label, fs } => {
+                let append = match fs {
+                    FileSystem::Iso => match bc_burn::prepare_append(&mut drive) {
+                        Ok(a) => a,
+                        Err(e) => return job.finish(false, e.to_string(), false),
+                    },
+                    FileSystem::Udf => None,
+                };
+                match build_image(&mut job, &sources, &label, fs, append) {
+                    Ok(i) => vec![i],
+                    Err(e) => return job.finish(false, format!("Could not prepare the disc: {e}"), false),
+                }
+            }
+            BurnSource::ImageFile(f) => {
+                job.log(format!("{}: {} ({})", f.format.name(), f.path.display(), f.note));
+                std::iter::once(f.image).chain(f.extra_tracks).collect()
+            }
+        };
+        let refs: Vec<&bc_fs::Image> = tracks.iter().collect();
         let mut writing_started = false;
-        let result = bc_burn::burn(&mut drive, &img, &settings, &cancel, &mut |e| match e {
+        let result = bc_burn::burn_tracks(&mut drive, &refs, &settings, &cancel, &mut |e| match e {
             Event::Phase(p) => {
                 writing_started |= p == bc_burn::Phase::Writing;
                 job.phase(p.label(), 0);
@@ -236,11 +287,12 @@ pub fn run_save_image(
     cancel: Arc<AtomicBool>,
     sources: Vec<PathBuf>,
     label: String,
+    fs: FileSystem,
     out: PathBuf,
 ) {
     std::thread::spawn(move || {
         let mut job = JobUi::new(weak, state);
-        let img = match build_image(&mut job, &sources, &label) {
+        let img = match build_image(&mut job, &sources, &label, fs, None) {
             Ok(i) => i,
             Err(e) => return job.finish(false, format!("Could not prepare the image: {e}"), false),
         };
@@ -343,10 +395,10 @@ pub fn run_checksum_image(weak: Weak<AppWindow>, state: Shared, cancel: Arc<Atom
         let mut job = JobUi::new(weak, state);
         job.phase("Computing SHA-256", 0);
         job.log(file.path.display().to_string());
-        let total = file.image.bytes();
+        let total = file.bytes();
         let mut last = Instant::now();
         let result = bc_fs::checksum::sha256_stream(
-            file.image.reader(),
+            file.reader(),
             |done| {
                 if last.elapsed().as_millis() >= 250 || done == total {
                     job.progress(done, total);

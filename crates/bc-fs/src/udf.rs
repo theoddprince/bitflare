@@ -562,6 +562,7 @@ pub fn build(sources: &[PathBuf], opts: &UdfOptions) -> io::Result<Image> {
         chunks: Vec::new(),
         files: tree.files.len() as u64,
         directories: tree.dirs.len() as u64,
+        start_lba: 0,
     };
     img.push(Chunk::Data(system));
     img.push(Chunk::Data(head));

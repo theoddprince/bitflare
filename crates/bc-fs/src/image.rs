@@ -42,6 +42,9 @@ pub struct Image {
     pub chunks: Vec<Chunk>,
     pub files: u64,
     pub directories: u64,
+    /// Disc sector the image was laid out for: 0, except for a session appended to a
+    /// multi-session disc, whose file system points at absolute sector numbers.
+    pub start_lba: u32,
 }
 
 impl Image {
