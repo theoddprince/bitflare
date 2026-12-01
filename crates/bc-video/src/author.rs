@@ -702,6 +702,38 @@ pub fn author(episodes: &[PathBuf], out: &Path, opts: &AuthorOptions, cancel: &A
     Ok(results)
 }
 
+/// Redraws the episode menu of a Blu-ray folder made by [`author`] with a menu, leaving the
+/// episodes alone. Returns the number of episode buttons.
+pub fn rebuild_menu(out: &Path, title: &str) -> Result<u32> {
+    // Either the folder holding BDMV, or BDMV itself.
+    let bdmv_dir = if out.join("BDMV/STREAM").is_dir() { out.join("BDMV") } else { out.to_path_buf() };
+    if !bdmv_dir.join("STREAM").is_dir() {
+        return Err(AuthorError::Unsupported(format!("{} is not a Blu-ray folder (no BDMV\\STREAM in it)", out.display())));
+    }
+    let mut clips: Vec<u32> = fs::read_dir(bdmv_dir.join("STREAM"))?
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".m2ts")?.parse().ok())
+        .collect();
+    clips.sort_unstable();
+    let menu = clips.last().copied().unwrap_or(0);
+    let name = format!("{menu:05}");
+    let stream = bdmv_dir.join("STREAM").join(format!("{name}.m2ts"));
+    // The menu is the last clip, numbered right after the episodes, and only a few MB.
+    let is_menu = menu >= 2 && clips == (1..=menu).collect::<Vec<_>>() && fs::metadata(&stream).map(|m| m.len() < 16_000_000).unwrap_or(false);
+    if !is_menu {
+        return Err(AuthorError::Unsupported(format!("{} has no Bitflare episode menu", out.display())));
+    }
+    let n = menu - 1;
+    let labels: Vec<String> = (1..=n).map(|i| format!("Episode {i}")).collect();
+    let clpi = bdmv_dir.join("CLIPINF").join(format!("{name}.clpi"));
+    let (streams, start, end) = crate::menu::write_menu_clip(title.trim(), &labels, &stream, &clpi)?;
+    let mpls = bdmv::playlist(&[PlayItem { clip: &name, in_time: start, out_time: end, streams: &streams, still: true }], &[Mark { item: 0, time: start }]);
+    fs::write(bdmv_dir.join("PLAYLIST").join(format!("{name}.mpls")), &mpls)?;
+    fs::write(bdmv_dir.join("BACKUP/PLAYLIST").join(format!("{name}.mpls")), &mpls)?;
+    fs::copy(&clpi, bdmv_dir.join("BACKUP/CLIPINF").join(format!("{name}.clpi")))?;
+    Ok(n)
+}
+
 /// What a file will contribute to the disc, read from its header only.
 #[derive(Debug, Clone)]
 pub struct EpisodeInfo {

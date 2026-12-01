@@ -20,8 +20,16 @@ use crate::ts::{self, EsInfo, M2tsWriter, stream_type};
 
 /// Background colour of the still (BT.709 limited range): a dark navy.
 const BG: (u8, u8, u8) = (30, 140, 118);
+/// Largest button height and label size; smaller when many episodes must fit.
 const BUTTON_H: u32 = 78;
-const BUTTON_GAP: u32 = 18;
+const LABEL_PX: f32 = 40.0;
+const TITLE_H: u32 = 170;
+/// Space between the title and the buttons.
+const TITLE_GAP: u32 = 30;
+/// TV-safe area (about 5% in from every edge): televisions may crop what lies outside.
+const SAFE_X: u32 = 96;
+const SAFE_Y: u32 = 54;
+const COL_GAP: u32 = 32;
 const ACCENT: (u8, u8, u8) = (255, 106, 26);
 /// 90 kHz: where the menu clip's timeline starts.
 const START_PTS: u64 = 90_000;
@@ -55,9 +63,10 @@ fn rounded_rect(w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     pb.finish()
 }
 
-fn button_image(fonts: &Fonts, label: &str, w: u32, state: State) -> Pixmap {
-    let mut pix = Pixmap::new(w, BUTTON_H).expect("button size");
-    let shape = rounded_rect(w as f32 - 2.0, BUTTON_H as f32 - 2.0, 14.0).expect("rect");
+fn button_image(fonts: &Fonts, label: &str, lay: &Layout, state: State) -> Pixmap {
+    let (w, h) = (lay.bw, lay.bh);
+    let mut pix = Pixmap::new(w, h).expect("button size");
+    let shape = rounded_rect(w as f32 - 2.0, h as f32 - 2.0, (h as f32 * 0.18).min(14.0)).expect("rect");
     let t = Transform::from_translate(1.0, 1.0);
     let mut paint = Paint { anti_alias: true, ..Default::default() };
     let (fill, text) = match state {
@@ -71,7 +80,7 @@ fn button_image(fonts: &Fonts, label: &str, w: u32, state: State) -> Pixmap {
         paint.set_color(rgba((255, 255, 255), 90));
         pix.stroke_path(&shape, &paint, &Stroke { width: 2.0, ..Default::default() }, t, None);
     }
-    if let Some(p) = fonts.text_path(label, 40.0, w as f32 / 2.0, BUTTON_H as f32 / 2.0 + 14.0) {
+    if let Some(p) = fonts.text_path(label, lay.font, w as f32 / 2.0, h as f32 / 2.0 + lay.font * 0.35) {
         paint.set_color(text);
         pix.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), None);
     }
@@ -97,6 +106,67 @@ fn title_image(fonts: &Fonts, title: &str, subtitle: &str) -> Pixmap {
         pix.fill_rect(r, &paint, Transform::identity(), None);
     }
     pix
+}
+
+/// Where the buttons go: a grid, filled column by column, that fits the TV-safe area.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Layout {
+    cols: u32,
+    rows: u32,
+    bw: u32,
+    bh: u32,
+    gap: u32,
+    font: f32,
+    left: u32,
+    /// Top of the title; the buttons start `TITLE_H + TITLE_GAP` below it.
+    top: u32,
+}
+
+impl Layout {
+    /// The grid for `n` buttons whose widest label is `widest`: the one with the largest
+    /// label size, and of those the fewest columns.
+    fn new(fonts: &Fonts, n: usize, widest: &str) -> Layout {
+        let n = n.max(1) as u32;
+        let safe_w = CANVAS_W - 2 * SAFE_X;
+        let grid_space = CANVAS_H - 2 * SAFE_Y - TITLE_H - TITLE_GAP;
+        let mut best: Option<Layout> = None;
+        for cols in 1..=n.min(10) {
+            let rows = n.div_ceil(cols);
+            if cols > 1 && (cols - 1) * rows >= n {
+                continue; // a column would be empty
+            }
+            let bw = ((safe_w - (cols - 1) * COL_GAP) / cols).min(760);
+            // Gaps between rows are 23% of a button's height.
+            let bh = ((grid_space as f32 / (rows as f32 + (rows - 1) as f32 * 0.23)) as u32).min(BUTTON_H);
+            let mut font = LABEL_PX.min(bh as f32 * 0.5);
+            let room = bw as f32 - 2.0 * (bh as f32 * 0.3).max(12.0);
+            let w = fonts.text_width(widest, font);
+            if w > room {
+                font *= room / w;
+            }
+            let font = font.floor();
+            if best.is_none_or(|b| font > b.font) {
+                let gap = if rows > 1 { ((grid_space - rows * bh) / (rows - 1)).min(bh * 23 / 100) } else { 0 };
+                let grid_w = cols * bw + (cols - 1) * COL_GAP;
+                let grid_h = rows * bh + (rows - 1) * gap;
+                let top = SAFE_Y + (grid_space - grid_h) / 2;
+                best = Some(Layout { cols, rows, bw, bh, gap, font, left: (CANVAS_W - grid_w) / 2, top });
+            }
+        }
+        best.expect("at least one column")
+    }
+
+    /// Top-left corner of button `i`, and its column and row.
+    fn place(&self, i: usize) -> (u32, u32, usize, usize) {
+        let (col, row) = (i / self.rows as usize, i % self.rows as usize);
+        let x = self.left + col as u32 * (self.bw + COL_GAP);
+        let y = self.top + TITLE_H + TITLE_GAP + row as u32 * (self.bh + self.gap);
+        (x, y, col, row)
+    }
+}
+
+fn widest<'a>(fonts: &Fonts, labels: &'a [String]) -> &'a str {
+    labels.iter().max_by(|a, b| fonts.text_width(a, LABEL_PX).total_cmp(&fonts.text_width(b, LABEL_PX))).map(|s| s.as_str()).unwrap_or("")
 }
 
 /// Shared palette across images: (Y, Cr, Cb, alpha) entries; index 0 is transparent.
@@ -170,31 +240,22 @@ impl Quantizer {
 pub fn write_menu_clip(title: &str, episodes: &[String], stream: &Path, clpi: &Path) -> std::io::Result<(Vec<Stream>, u32, u32)> {
     let fonts = Fonts::new();
     let n = episodes.len();
-    let cols = if n <= 7 { 1 } else if n <= 16 { 2 } else { 3 };
-    let rows = n.div_ceil(cols);
-    let bw: u32 = match cols {
-        1 => 760,
-        2 => 640,
-        _ => 520,
-    };
-    let col_gap = 40u32;
-    let grid_w = cols as u32 * bw + (cols as u32 - 1) * col_gap;
-    let grid_h = rows as u32 * BUTTON_H + (rows as u32 - 1) * BUTTON_GAP;
-    let title_h = 170u32;
-    let top = ((CANVAS_H - grid_h - title_h - 40) / 2).max(40);
-    let left = (CANVAS_W - grid_w) / 2;
+    if n > 250 {
+        return Err(std::io::Error::other("a menu holds at most 250 episodes"));
+    }
+    let lay = Layout::new(&fonts, n, widest(&fonts, episodes));
+    let (cols, rows) = (lay.cols as usize, lay.rows as usize);
 
     let title_img = title_image(&fonts, title, "Select an episode");
     let mut images: Vec<(u16, u16, u16, Pixmap)> = Vec::new(); // object id, x, y, image
-    images.push((0, ((CANVAS_W - title_img.width()) / 2) as u16, top as u16, title_img));
+    images.push((0, ((CANVAS_W - title_img.width()) / 2) as u16, lay.top as u16, title_img));
     let mut buttons = Vec::new();
     for (i, label) in episodes.iter().enumerate() {
-        let (col, row) = (i / rows, i % rows);
-        let x = (left + col as u32 * (bw + col_gap)) as u16;
-        let y = (top + title_h + 40 + row as u32 * (BUTTON_H + BUTTON_GAP)) as u16;
+        let (x, y, col, row) = lay.place(i);
+        let (x, y) = (x as u16, y as u16);
         let base = 1 + 3 * i as u16;
         for (k, state) in [State::Normal, State::Selected, State::Activated].into_iter().enumerate() {
-            images.push((base + k as u16, x, y, button_image(&fonts, label, bw, state)));
+            images.push((base + k as u16, x, y, button_image(&fonts, label, &lay, state)));
         }
         let id = i as u16;
         let at = |c: usize, r: usize| if c < cols && r < rows && c * rows + r < n { (c * rows + r) as u16 } else { id };
@@ -278,25 +339,12 @@ pub fn preview(title: &str, episodes: &[String], selected: usize) -> Pixmap {
     let fonts = Fonts::new();
     let mut canvas = Pixmap::new(CANVAS_W, CANVAS_H).expect("canvas");
     canvas.fill(Color::from_rgba8(0, 18, 38, 255));
-    let n = episodes.len();
-    let cols = if n <= 7 { 1 } else if n <= 16 { 2 } else { 3 };
-    let rows = n.div_ceil(cols);
-    let bw: u32 = match cols {
-        1 => 760,
-        2 => 640,
-        _ => 520,
-    };
-    let grid_w = cols as u32 * bw + (cols as u32 - 1) * 40;
-    let grid_h = rows as u32 * BUTTON_H + (rows as u32 - 1) * BUTTON_GAP;
-    let top = ((CANVAS_H - grid_h - 170 - 40) / 2).max(40);
-    let left = (CANVAS_W - grid_w) / 2;
+    let lay = Layout::new(&fonts, episodes.len(), widest(&fonts, episodes));
     let t = title_image(&fonts, title, "Select an episode");
-    canvas.draw_pixmap(((CANVAS_W - t.width()) / 2) as i32, top as i32, t.as_ref(), &Default::default(), Transform::identity(), None);
+    canvas.draw_pixmap(((CANVAS_W - t.width()) / 2) as i32, lay.top as i32, t.as_ref(), &Default::default(), Transform::identity(), None);
     for (i, label) in episodes.iter().enumerate() {
-        let (col, row) = (i / rows, i % rows);
-        let img = button_image(&fonts, label, bw, if i == selected { State::Selected } else { State::Normal });
-        let x = left + col as u32 * (bw + 40);
-        let y = top + 170 + 40 + row as u32 * (BUTTON_H + BUTTON_GAP);
+        let img = button_image(&fonts, label, &lay, if i == selected { State::Selected } else { State::Normal });
+        let (x, y, _, _) = lay.place(i);
         canvas.draw_pixmap(x as i32, y as i32, img.as_ref(), &Default::default(), Transform::identity(), None);
     }
     canvas
@@ -318,5 +366,26 @@ mod tests {
         assert_eq!(len % 6144, 0);
         assert!(len < 4_000_000, "menu clip is {len} bytes");
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn every_button_fits_the_safe_area() {
+        let fonts = Fonts::new();
+        for n in 1..=120usize {
+            let eps: Vec<String> = (1..=n).map(|i| format!("Episode {i}")).collect();
+            let lay = Layout::new(&fonts, n, widest(&fonts, &eps));
+            assert!(lay.cols * lay.rows >= n as u32);
+            for i in 0..n {
+                let (x, y, _, _) = lay.place(i);
+                assert!(x >= SAFE_X && x + lay.bw <= CANVAS_W - SAFE_X, "{n} episodes: button {i} x {x}");
+                assert!(y >= SAFE_Y && y + lay.bh <= CANVAS_H - SAFE_Y, "{n} episodes: button {i} y {y}");
+            }
+            assert!(fonts.text_width(widest(&fonts, &eps), lay.font) <= lay.bw as f32, "{n} episodes: label too wide");
+            if n <= 60 {
+                assert!(lay.font >= 28.0, "{n} episodes: labels {} px", lay.font);
+            }
+        }
+        let lay = Layout::new(&fonts, 14, "Episode 14");
+        assert_eq!((lay.bh, lay.font), (BUTTON_H, 39.0), "14 episodes keep full-size buttons");
     }
 }

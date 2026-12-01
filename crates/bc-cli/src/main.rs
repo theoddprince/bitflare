@@ -198,6 +198,14 @@ enum Cmd {
         #[arg(long, default_value_t = 25)]
         disc: u32,
     },
+    /// Redraw the episode menu of a Blu-ray folder made by make-bluray, keeping the episodes
+    RebuildMenu {
+        /// The folder make-bluray wrote (the one holding BDMV)
+        folder: PathBuf,
+        /// Title on the menu
+        #[arg(long)]
+        title: String,
+    },
     /// Show the length and tags of audio files, decoding each once to check it
     AudioInfo {
         #[arg(required = true)]
@@ -244,6 +252,11 @@ fn main() -> Result<()> {
             speed,
             disc,
         } => make_bluray(&files, &out, &title, &subs, !no_menu, burn.as_deref(), speed, disc),
+        Cmd::RebuildMenu { folder, title } => {
+            let n = bc_video::author::rebuild_menu(&folder, &title)?;
+            println!("Menu \"{}\" redrawn with {n} episode buttons in {}", title.trim(), folder.display());
+            Ok(())
+        }
         Cmd::Copy {
             from,
             to,
