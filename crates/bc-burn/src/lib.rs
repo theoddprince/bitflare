@@ -11,9 +11,11 @@
 //! [`read`] does the reverse: it reads a data disc into an image file.
 //! [`erase`] blanks and formats rewritable media.
 
+pub mod album;
 pub mod dao;
 pub mod erase;
 pub mod read;
+pub mod rip;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::sync_channel;
@@ -65,6 +67,7 @@ pub enum Phase {
     Reading,
     Erasing,
     Decoding,
+    Ripping,
 }
 
 impl Phase {
@@ -78,6 +81,7 @@ impl Phase {
             Phase::Reading => "Reading disc",
             Phase::Erasing => "Erasing",
             Phase::Decoding => "Decoding audio",
+            Phase::Ripping => "Ripping",
         }
     }
 }

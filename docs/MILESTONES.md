@@ -12,8 +12,8 @@ Status: ✅ done · 🚧 in progress · ⏳ not started
 | 2 | [Erase and Format](#m2-erase-and-format) | 0.3.0 | ✅ |
 | 3 | [CD and DVD-R burning, ISO 9660 / Joliet](#m3-cd-and-dvd-r-burning-iso-9660--joliet) | 0.4.0 | ✅ |
 | 4 | [Audio CD](#m4-audio-cd) | 0.5.0 | ✅ |
-| 5 | [Rip Audio CD](#m5-rip-audio-cd) | 0.6.0 | 🚧 |
-| 6 | [Copy Disc](#m6-copy-disc) | 0.7.0 | ⏳ |
+| 5 | [Rip Audio CD](#m5-rip-audio-cd) | 0.6.0 | ✅ |
+| 6 | [Copy Disc](#m6-copy-disc) | 0.7.0 | 🚧 |
 | 7 | [macOS drive support](#m7-macos-drive-support) | 0.8.0 | ⏳ |
 | 8 | [Installers and 1.0](#m8-installers-and-10) | 1.0.0 | ⏳ |
 
@@ -96,10 +96,20 @@ a BIN (between INDEX 00 and 01) is replaced by silence.
 
 Replaces the "Rip Audio CD" placeholder page.
 
-- [ ] READ CD with C2 error pointers; secure mode with repeated reads.
-- [ ] Drive read-offset correction; AccurateRip verification.
-- [ ] Track names from CD-Text and an online metadata service.
-- [ ] Output to FLAC or WAV with tags, plus a cue sheet and a rip log.
+- [x] READ CD with C2 error pointers; secure mode with repeated reads, cache flushing between
+      reads, and per-sector majority voting; unstable sectors are reported, not hidden.
+- [x] Drive read-offset correction (sample exact, silence outside the disc); AccurateRip v1/v2
+      checksums and database lookup (new `bc-meta` crate).
+- [x] Track names from CD-Text and MusicBrainz.
+- [x] Output to FLAC or WAV with tags, plus a cue sheet and a rip log (CRC32, AccurateRip).
+
+Not done: automatic read-offset detection (the user enters the drive's offset from the
+AccurateRip list); pregaps and hidden tracks are not preserved in the cue sheet.
+
+Verified offline: the MusicBrainz disc ID matches the example in MusicBrainz's documentation;
+FLAC output decodes back sample-exact with its tags; offset and secure-mode logic are tested
+against a mock drive whose samples encode their own position. The online lookups have not
+been run against the live services, and no real CD has been ripped yet.
 
 ## M6: Copy Disc
 

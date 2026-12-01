@@ -508,3 +508,72 @@ fn run_dao(mut job: JobUi, mut drive: bc_drive::Drive, source: DaoSource, settin
         }
     }
 }
+
+/// Rips an audio CD; looks it up in AccurateRip first when asked to.
+pub fn run_rip(
+    weak: Weak<AppWindow>,
+    state: Shared,
+    cancel: Arc<AtomicBool>,
+    dev: DevicePath,
+    disc: bc_burn::rip::AudioDisc,
+    mut job_settings: bc_burn::album::AlbumRip,
+    accuraterip: bool,
+) {
+    std::thread::spawn(move || {
+        let mut job = JobUi::new(weak, state.clone());
+        if accuraterip {
+            job.log("Looking the disc up in the AccurateRip database…");
+            match bc_meta::accuraterip::lookup(&disc.toc()) {
+                Ok(Some(r)) => {
+                    job.log(format!("AccurateRip: the disc is in the database ({} pressing entries)", r.tracks.first().map(|t| t.len()).unwrap_or(0)));
+                    job_settings.accuraterip = Some(r);
+                }
+                Ok(None) => job.log("AccurateRip: this disc is not in the database; tracks cannot be verified"),
+                Err(e) => job.log(format!("AccurateRip lookup failed ({e}); ripping without it")),
+            }
+        }
+        let mut drive = match bc_drive::Drive::open(&dev.path) {
+            Ok(d) => d,
+            Err(e) => return job.finish(false, format!("Cannot open drive {}: {e}", dev.label), false),
+        };
+        let result = bc_burn::album::rip_album(&mut drive, &disc, &job_settings, &cancel, &mut |e| match e {
+            Event::Phase(p) => job.phase(p.label(), 0),
+            Event::Progress { done, total } => job.progress(done * 2352, total * 2352),
+            Event::Log(l) => job.log(l),
+        });
+        drop(drive);
+        match result {
+            Ok(r) => {
+                let results: Vec<(u8, String)> = r
+                    .tracks
+                    .iter()
+                    .map(|t| {
+                        let status = match (t.report.suspicious.is_empty(), t.ar_confidence, job_settings.accuraterip.is_some()) {
+                            (false, _, _) => format!("{} suspicious sectors", t.report.suspicious.len()),
+                            (true, Some(c), _) => format!("Accurate ({c})"),
+                            (true, None, true) => "OK, not in AccurateRip".to_string(),
+                            (true, None, false) => "OK".to_string(),
+                        };
+                        (t.number, status)
+                    })
+                    .collect();
+                state.lock().unwrap().rip_results = results;
+                let bad = r.suspicious();
+                let msg = format!(
+                    "Ripped {} tracks to {}. {}{}",
+                    r.tracks.len(),
+                    r.folder.display(),
+                    if job_settings.accuraterip.is_some() { format!("{} accurately ripped. ", r.accurate()) } else { String::new() },
+                    if bad == 0 { "No read errors.".to_string() } else { format!("{bad} suspicious sectors; see the log.") }
+                );
+                job.log(&msg);
+                job.finish(bad == 0, msg, true);
+            }
+            Err(BurnError::Cancelled) => job.finish(false, "Ripping was cancelled.".into(), false),
+            Err(e) => {
+                job.log(format!("Error: {e}"));
+                job.finish(false, e.to_string(), false);
+            }
+        }
+    });
+}

@@ -78,6 +78,13 @@ struct AppState {
     image: Option<Result<ImageFile, String>>,
     burn_kind: BurnKind,
     audio: Vec<AudioEntry>,
+    /// The inserted audio CD and the names chosen for it.
+    rip_disc: Option<bc_burn::rip::AudioDisc>,
+    rip_info: bc_burn::album::AlbumInfo,
+    rip_folder: PathBuf,
+    /// Per-track results of the last rip, shown in the track list.
+    rip_results: Vec<(u8, String)>,
+    drive_name: String,
     /// Whether the inserted disc can be saved as an image: its size, or the reason it cannot.
     read_source: Option<Result<u64, String>>,
     /// The erase plan shown in the confirmation dialog.
@@ -263,6 +270,15 @@ fn apply_report(ui: &AppWindow, state: &Shared, r: Report) {
         s.write_speeds = r.write_speeds.clone();
         s.read_source = Some(r.read_source.clone());
         s.open_session = r.open_session;
+        s.drive_name = r.drive_name.clone();
+        let new_disc = r.audio_cd.as_ref().map(|(d, _)| d.clone());
+        if new_disc != s.rip_disc {
+            s.rip_results.clear();
+            s.rip_info = r.audio_cd.as_ref().and_then(|(_, n)| n.clone()).unwrap_or_default();
+            ui.set_rip_album(s.rip_info.album.clone().into());
+            ui.set_rip_artist(s.rip_info.artist.clone().into());
+        }
+        s.rip_disc = new_disc;
     }
     // CDs need ISO 9660, and so does adding a session to an open disc.
     if (r.profile.family() == MediaFamily::Cd && r.has_disc) || r.open_session {
@@ -365,6 +381,53 @@ fn update_data_view(ui: &AppWindow, state: &Shared) {
     update_images_view(ui, &s);
     update_erase_view(ui, &s);
     update_audio_view(ui, &s);
+    update_rip_view(ui, &s);
+}
+
+fn update_rip_view(ui: &AppWindow, s: &AppState) {
+    ui.set_rip_folder(s.rip_folder.display().to_string().into());
+    let Some(disc) = &s.rip_disc else {
+        ui.set_rip_rows(table(Vec::new()));
+        ui.set_rip_has_disc(false);
+        ui.set_rip_empty(
+            if s.has_disc == Some(true) { "The inserted disc is not an audio CD." } else { "Insert an audio CD." }.into(),
+        );
+        ui.set_can_rip(false);
+        ui.set_rip_hint("".into());
+        return;
+    };
+    let rows = disc.audio_tracks().enumerate().map(|(i, t)| {
+        let (title, artist) = s.rip_info.tracks.get(i).cloned().unwrap_or_default();
+        vec![
+            t.number.to_string(),
+            if title.is_empty() { format!("Track {:02}", t.number) } else { title },
+            artist,
+            mmss(t.sectors as u64),
+            s.rip_results.iter().find(|(n, _)| *n == t.number).map(|(_, r)| r.clone()).unwrap_or_default(),
+        ]
+    });
+    ui.set_rip_rows(table(rows));
+    ui.set_rip_has_disc(true);
+    let offset_ok = ui.get_rip_offset().trim().is_empty() || ui.get_rip_offset().trim().parse::<i32>().is_ok();
+    let n = disc.audio_tracks().count();
+    let total: u64 = disc.audio_tracks().map(|t| t.sectors as u64).sum();
+    ui.set_can_rip(!s.busy && offset_ok);
+    ui.set_rip_hint(
+        if s.busy {
+            "Please wait — a task is running.".to_string()
+        } else if !offset_ok {
+            "The read offset must be a whole number of samples, such as 6 or -472.".to_string()
+        } else {
+            format!("{n} tracks, {}. Ready to rip.", mmss(total))
+        }
+        .into(),
+    );
+}
+
+fn default_music_folder() -> PathBuf {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let music = home.join("Music");
+    if music.is_dir() { music } else { home }
 }
 
 fn audio_gap(ui: &AppWindow) -> u32 {
@@ -646,7 +709,7 @@ fn add_paths(weak: Weak<AppWindow>, state: Shared, paths: Vec<PathBuf>) {
 fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
-    let state: Shared = Arc::new(Mutex::new(AppState::default()));
+    let state: Shared = Arc::new(Mutex::new(AppState { rip_folder: default_music_folder(), ..Default::default() }));
 
     {
         let (w, s) = (ui.as_weak(), state.clone());
@@ -790,6 +853,91 @@ fn main() -> Result<(), slint::PlatformError> {
             let sources = s.lock().unwrap().data.iter().map(|e| e.path.clone()).collect();
             let cancel = jobs::begin(&ui, &s, &format!("Creating image \"{label}\""), false);
             jobs::run_save_image(ui.as_weak(), s.clone(), cancel, sources, label, file_system(&ui), out);
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_rip_choose_folder(move || {
+            let Some(ui) = w.upgrade() else { return };
+            if let Some(dir) = rfd::FileDialog::new().set_title("Save ripped albums in").pick_folder() {
+                s.lock().unwrap().rip_folder = dir;
+                update_data_view(&ui, &s);
+            }
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_rip_lookup(move || {
+            let Some(ui) = w.upgrade() else { return };
+            let Some(disc) = s.lock().unwrap().rip_disc.clone() else { return };
+            set_busy(&ui, &s, true, "Asking MusicBrainz for the album names…");
+            let (w, s) = (w.clone(), s.clone());
+            std::thread::spawn(move || {
+                let found = bc_meta::musicbrainz::lookup(&disc.toc());
+                let _ = w.upgrade_in_event_loop(move |ui| {
+                    let msg = match found {
+                        Ok(albums) if !albums.is_empty() => {
+                            let a = &albums[0];
+                            {
+                                let mut st = s.lock().unwrap();
+                                st.rip_info = bc_burn::album::AlbumInfo {
+                                    album: a.title.clone(),
+                                    artist: a.artist.clone(),
+                                    date: a.date.clone(),
+                                    tracks: a.tracks.clone(),
+                                };
+                            }
+                            ui.set_rip_album(a.title.clone().into());
+                            ui.set_rip_artist(a.artist.clone().into());
+                            if albums.len() > 1 {
+                                format!("MusicBrainz: {} / {} (best of {} releases)", a.artist, a.title, albums.len())
+                            } else {
+                                format!("MusicBrainz: {} / {}", a.artist, a.title)
+                            }
+                        }
+                        Ok(_) => "MusicBrainz does not know this disc. Type the names in.".to_string(),
+                        Err(e) => format!("MusicBrainz lookup failed: {e}"),
+                    };
+                    set_busy(&ui, &s, false, &msg);
+                });
+            });
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_start_rip(move || {
+            let Some(ui) = w.upgrade() else { return };
+            let Some(dev) = current_drive(&s) else { return };
+            let offset_text = ui.get_rip_offset().trim().to_string();
+            let Ok(read_offset) = (if offset_text.is_empty() { Ok(0) } else { offset_text.parse::<i32>() }) else {
+                ui.set_status_text(format!("\"{offset_text}\" is not a read offset. Enter a whole number of samples, such as 6 or -472.").into());
+                return;
+            };
+            let (disc, job) = {
+                let mut st = s.lock().unwrap();
+                let Some(disc) = st.rip_disc.clone() else { return };
+                st.rip_results.clear();
+                let mut info = st.rip_info.clone();
+                info.album = ui.get_rip_album().trim().to_string();
+                info.artist = ui.get_rip_artist().trim().to_string();
+                let job = bc_burn::album::AlbumRip {
+                    rip: bc_burn::rip::RipSettings {
+                        secure: ui.get_rip_mode_index() == 0,
+                        use_c2: true,
+                        read_offset,
+                        ..Default::default()
+                    },
+                    format: if ui.get_rip_format_index() == 1 { bc_audio::encode::Format::Wav } else { bc_audio::encode::Format::Flac },
+                    output_root: st.rip_folder.clone(),
+                    only: Vec::new(),
+                    info,
+                    accuraterip: None,
+                    drive_name: st.drive_name.clone(),
+                };
+                (disc, job)
+            };
+            let cancel = jobs::begin(&ui, &s, "Ripping audio CD", false);
+            jobs::run_rip(ui.as_weak(), s.clone(), cancel, dev, disc, job, ui.get_rip_accuraterip());
         });
     }
     {

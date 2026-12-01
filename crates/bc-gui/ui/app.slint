@@ -114,6 +114,20 @@ export component AppWindow inherits Window {
     in property <string> audio-hint;
     in property <bool> can-burn-audio;
 
+    // Rip page
+    in property <[[string]]> rip-rows;
+    in property <string> rip-empty: "Insert an audio CD.";
+    in property <bool> rip-has-disc;
+    in-out property <string> rip-artist;
+    in-out property <string> rip-album;
+    in-out property <int> rip-format-index: 0;
+    in-out property <int> rip-mode-index: 0;
+    in-out property <string> rip-offset: "0";
+    in property <string> rip-folder;
+    in-out property <bool> rip-accuraterip: true;
+    in property <string> rip-hint;
+    in property <bool> can-rip;
+
     // Disc Images page
     in property <string> image-path;
     in property <bool> image-loaded;
@@ -180,6 +194,9 @@ export component AppWindow inherits Window {
     callback close-job();
     callback eject-after-job();
     callback copy-log();
+    callback rip-lookup();
+    callback rip-choose-folder();
+    callback start-rip();
     callback add-audio();
     callback move-audio(int);
     callback remove-audio();
@@ -988,17 +1005,204 @@ export component AppWindow inherits Window {
                         text: "Only unprotected data discs are read. Commercial DVDs and Blu-rays protected by CSS or AACS are detected and refused. Audio CDs and BIN/CUE images with audio arrive with the Audio CD milestone.";
                     }
                 }
-                if root.page == 5: PlannedPage {
-                    title: "Rip Audio CD";
-                    subtitle: "Extract audio tracks with error detection.";
-                    icon: @image-url("icons/headphones.svg");
-                    milestone: "the audio milestone";
-                    features: [
-                        "Secure mode: repeated reads and C2 error pointers to detect and correct read errors.",
-                        "Drive read-offset correction and AccurateRip verification.",
-                        "Album and track names from online metadata or CD-Text.",
-                        "Output to FLAC or WAV with tags, plus a cue sheet.",
-                    ];
+                if root.page == 5: VerticalLayout {
+                    padding: 28px;
+                    spacing: 16px;
+                    HorizontalLayout {
+                        PageHeader {
+                            title: "Rip Audio CD";
+                            subtitle: "Copy audio CDs to FLAC or WAV, checked for read errors and against AccurateRip.";
+                            icon: @image-url("icons/headphones.svg");
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Button {
+                                text: "Look Up Names";
+                                icon: @image-url("icons/refresh.svg");
+                                tooltip: "Asks musicbrainz.org for the album and track names (sends the disc's table of contents)";
+                                enabled: root.rip-has-disc && !root.busy;
+                                clicked => {
+                                    root.rip-lookup();
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 14px;
+                        vertical-stretch: 0;
+                        VerticalLayout {
+                            spacing: 6px;
+                            horizontal-stretch: 1;
+                            Text {
+                                text: "ARTIST";
+                                font-size: 10px;
+                                font-weight: 700;
+                                letter-spacing: 0.8px;
+                                color: Theme.text-2;
+                            }
+                            LineEdit {
+                                text <=> root.rip-artist;
+                                placeholder: "Unknown artist";
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 6px;
+                            horizontal-stretch: 1;
+                            Text {
+                                text: "ALBUM";
+                                font-size: 10px;
+                                font-weight: 700;
+                                letter-spacing: 0.8px;
+                                color: Theme.text-2;
+                            }
+                            LineEdit {
+                                text <=> root.rip-album;
+                                placeholder: "Unknown album";
+                            }
+                        }
+                    }
+                    Table {
+                        vertical-stretch: 1;
+                        selectable: false;
+                        columns: [
+                            { title: "#", stretch: 0.06 },
+                            { title: "TITLE", stretch: 0.4 },
+                            { title: "ARTIST", stretch: 0.24 },
+                            { title: "LENGTH", stretch: 0.1 },
+                            { title: "RESULT", stretch: 0.2 },
+                        ];
+                        rows: root.rip-rows;
+                        empty-text: root.rip-empty;
+                        empty-icon: @image-url("icons/headphones.svg");
+                    }
+                    Rectangle {
+                        background: Theme.surface;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        height: rip-footer.preferred-height;
+                        rip-footer := VerticalLayout {
+                            padding: 14px;
+                            spacing: 12px;
+                            HorizontalLayout {
+                                spacing: 14px;
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                text: "FORMAT";
+                                font-size: 10px;
+                                font-weight: 700;
+                                letter-spacing: 0.8px;
+                                color: Theme.text-2;
+                            }
+                                    ComboBox {
+                                        width: 110px;
+                                        model: ["FLAC", "WAV"];
+                                        current-index <=> root.rip-format-index;
+                                    }
+                                }
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                text: "READ MODE";
+                                font-size: 10px;
+                                font-weight: 700;
+                                letter-spacing: 0.8px;
+                                color: Theme.text-2;
+                            }
+                                    ComboBox {
+                                        width: 270px;
+                                        model: ["Secure  (reads twice, compares)", "Fast  (reads once)"];
+                                        current-index <=> root.rip-mode-index;
+                                    }
+                                }
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                text: "READ OFFSET";
+                                font-size: 10px;
+                                font-weight: 700;
+                                letter-spacing: 0.8px;
+                                color: Theme.text-2;
+                            }
+                                    LineEdit {
+                                        width: 110px;
+                                        text <=> root.rip-offset;
+                                        placeholder: "0";
+                                    }
+                                }
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    horizontal-stretch: 1;
+                                    Text {
+                                text: "SAVE TO";
+                                font-size: 10px;
+                                font-weight: 700;
+                                letter-spacing: 0.8px;
+                                color: Theme.text-2;
+                            }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            height: 34px;
+                                            border-radius: 7px;
+                                            border-width: 1px;
+                                            border-color: Theme.border;
+                                            background: Theme.surface-2;
+                                            Text {
+                                                x: 10px;
+                                                width: parent.width - 20px;
+                                                text: root.rip-folder;
+                                                overflow: elide;
+                                                vertical-alignment: center;
+                                                font-size: 12px;
+                                                color: Theme.text;
+                                            }
+                                        }
+                                        Button {
+                                            text: "Change";
+                                            enabled: !root.busy;
+                                            clicked => {
+                                                root.rip-choose-folder();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 14px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    CheckBox {
+                                        text: "Check with AccurateRip (online: sends the disc's ID)";
+                                        checked <=> root.rip-accuraterip;
+                                    }
+                                }
+                                Text {
+                                    text: root.rip-hint;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: right;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                    color: root.can-rip ? Theme.success : Theme.text-2;
+                                }
+                                Button {
+                                    text: "Rip";
+                                    kind: "primary";
+                                    icon: @image-url("icons/headphones.svg");
+                                    enabled: root.can-rip;
+                                    clicked => {
+                                        root.start-rip();
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 if root.page == 6: VerticalLayout {
                     padding: 28px;
