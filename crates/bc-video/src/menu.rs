@@ -241,7 +241,7 @@ pub fn write_menu_clip(title: &str, episodes: &[String], stream: &Path, clpi: &P
         Stream { pid: ts::VIDEO_PID, coding: Coding::H264 { format: 6, rate: 2, aspect: 3 } },
         Stream { pid: ts::IG_PID, coding: Coding::Ig { lang: *b"eng" } },
     ];
-    let es = vec![EsInfo { pid: ts::VIDEO_PID, stream_type: stream_type::H264 }, EsInfo { pid: ts::IG_PID, stream_type: stream_type::IG }];
+    let es = vec![EsInfo { pid: ts::VIDEO_PID, stream_type: stream_type::H264, lang: None }, EsInfo { pid: ts::IG_PID, stream_type: stream_type::IG, lang: None }];
     let start_ats = (START_PTS * ts::SYSTEM_PER_PTS).saturating_sub(27_000_000);
     let mut w = M2tsWriter::new(BufWriter::new(File::create(stream)?), es, start_ats, 48_000_000);
     // The menu graphics arrive first, one second ahead; then the still frames.

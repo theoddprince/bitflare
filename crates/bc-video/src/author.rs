@@ -291,14 +291,14 @@ fn author_clip(
         },
     ];
     let mut es = vec![
-        EsInfo { pid: ts::VIDEO_PID, stream_type: stream_type::H264 },
-        EsInfo { pid: ts::AUDIO_PID, stream_type: stream_type::LPCM },
+        EsInfo { pid: ts::VIDEO_PID, stream_type: stream_type::H264, lang: None },
+        EsInfo { pid: ts::AUDIO_PID, stream_type: stream_type::LPCM, lang: Some(bdmv::lang(&audio.language)) },
     ];
     let mut pg_tracks = Vec::new();
     for (k, (t, c)) in sub_tracks.iter().zip(cues).enumerate() {
         let pid = ts::PG_PID + k as u16;
         streams.push(Stream { pid, coding: Coding::Pg { lang: bdmv::lang(&t.language) } });
-        es.push(EsInfo { pid, stream_type: stream_type::PG });
+        es.push(EsInfo { pid, stream_type: stream_type::PG, lang: Some(bdmv::lang(&t.language)) });
         pg_tracks.push((pid, c));
     }
     let (sub_events, sub_bytes) = render_subtitles(&pg_tracks, base, rate, cancel)?;
