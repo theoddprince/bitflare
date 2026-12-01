@@ -124,7 +124,7 @@
 
 - **MKV episodes to a Blu-ray** that a standalone player (for example a Sony BDP-S1700) can play. H.264 video is kept as it is; AAC audio becomes PCM, AC3 audio and PGS subtitles are copied, and text subtitles become Blu-ray subtitles, in every language the files carry, with Arabic, Hindi and Thai shaped correctly.
 - **HEVC, AV1, VP9 and 10-bit video are re-encoded** to Blu-ray H.264 with FFmpeg, on the graphics card when there is one (NVIDIA, Intel, AMD; otherwise the CPU), at a bitrate that fills the disc. DTS, E-AC3, Opus and FLAC audio become AC3, ASS subtitles become text. On Windows, Bitflare downloads a checksum-verified FFmpeg the first time it is needed.
-- **Episode menu** with a button per episode; each episode plays on into the next, and chapters every 5 minutes let you skip.
+- **Episode menu** with a button per episode, laid out to fit the screen however many episodes there are; each episode plays on into the next, and chapters every 5 minutes let you skip.
 - **Pick the subtitle languages** and see the size against a BD-25 or BD-50 before you start. **Save Blu-ray Folder** to try it in VLC first, or **Burn Blu-ray** in one step.
 
 ### Rip Audio CD
@@ -186,7 +186,7 @@ Bitflare is in beta (0.11). Every module works and has automated tests against a
 | Copy Disc (1:1 data discs, audio and mixed-mode CDs) | ✅ Available |
 | macOS drive support (IOKit) | ✅ Available, untested on a Mac |
 | Installers (MSI, `.dmg`, AppImage, `.deb`), remembered settings | ✅ Available |
-| Blu-ray Video (MKV to BDMV, PGS subtitles, episode menu, HEVC re-encoding) | ✅ Available, untested on a player |
+| Blu-ray Video (MKV to BDMV, PGS subtitles, episode menu, HEVC re-encoding) | ✅ Available, played on a Sony BDP-S1700 |
 
 The detailed plan, with a checklist per milestone, is in [docs/MILESTONES.md](docs/MILESTONES.md).
 
@@ -220,6 +220,7 @@ bitflare-cli cd-info F:                                         # tracks, CD-Tex
 bitflare-cli rip --offset 6 --musicbrainz --accuraterip --out D:\Music F:
 bitflare-cli make-bluray --out D:\Show *.mkv                 # MKV episodes to a Blu-ray folder
 bitflare-cli make-bluray --subs eng,ger --burn F: *.mkv         # ...or burn it, with two subtitle languages
+bitflare-cli rebuild-menu --title "My Show" D:\Show             # redraw the menu, keep the episodes
 bitflare-cli copy --from F: --to G:                             # copy between two drives
 bitflare-cli copy --from F:                                     # one drive: swap discs when asked
 bitflare-cli eject F:

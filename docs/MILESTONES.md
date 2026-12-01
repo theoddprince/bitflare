@@ -16,7 +16,7 @@ Status: ✅ done · 🚧 in progress · ⏳ not started
 | 6 | [Copy Disc](#m6-copy-disc) | 0.7.0 | ✅ |
 | 7 | [macOS drive support](#m7-macos-drive-support) | 0.8.0 | ✅ (untested on a Mac) |
 | 8 | [Installers and 1.0](#m8-installers-and-10) | 0.9.0 | ✅ (1.0 after hardware testing) |
-| 9 | [Blu-ray Video](#m9-blu-ray-video) | 0.10.0, 0.11.0 | ✅ (untested on a player) |
+| 9 | [Blu-ray Video](#m9-blu-ray-video) | 0.10.0, 0.11.0, 0.11.1 | ✅ |
 
 ---
 
@@ -180,6 +180,11 @@ NVENC / Quick Sync / AMF or x264, sized to fill the disc. AC3 audio and PGS subt
 passed through; DTS, E-AC3, Opus and FLAC become AC3; ASS becomes plain text. Not done:
 VobSub subtitles, ASS styling, HDR-to-SDR tone mapping. Source GOPs longer than the 1 second the Blu-ray spec allows are passed through
 unchanged; most players accept that, but only a real player can confirm it.
+
+0.11.1: a 25-episode disc burned from HEVC sources plays on a Sony BDP-S1700. The menu now
+picks its column count and button size so every button stays inside the TV-safe area for
+any number of episodes (before, more than 24 ran off the bottom of the screen);
+`bitflare-cli rebuild-menu` redraws the menu of an existing Blu-ray folder.
 
 ## Before 1.0: hardware test checklist
 
