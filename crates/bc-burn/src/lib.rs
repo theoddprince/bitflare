@@ -11,6 +11,7 @@
 //! [`read`] does the reverse: it reads a data disc into an image file.
 //! [`erase`] blanks and formats rewritable media.
 
+pub mod dao;
 pub mod erase;
 pub mod read;
 
@@ -26,7 +27,7 @@ use bc_scsi::{DataDir, DriveTransport, STATUS_GOOD, ScsiError, Sense, sense};
 /// Sectors per WRITE/READ command: one 64 KiB Blu-ray ECC cluster.
 pub(crate) const BLOCKS_PER_CMD: usize = 32;
 const CHUNK: usize = BLOCKS_PER_CMD * SECTOR as usize;
-const LONG_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+pub(crate) const LONG_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum BurnError {
@@ -63,6 +64,7 @@ pub enum Phase {
     Verifying,
     Reading,
     Erasing,
+    Decoding,
 }
 
 impl Phase {
@@ -75,6 +77,7 @@ impl Phase {
             Phase::Verifying => "Verifying",
             Phase::Reading => "Reading disc",
             Phase::Erasing => "Erasing",
+            Phase::Decoding => "Decoding audio",
         }
     }
 }
@@ -306,7 +309,7 @@ pub(crate) fn run_patiently(
     }
 }
 
-fn wait_ready(t: &mut dyn DriveTransport, patience: Duration) -> std::result::Result<(), ScsiError> {
+pub(crate) fn wait_ready(t: &mut dyn DriveTransport, patience: Duration) -> std::result::Result<(), ScsiError> {
     run_patiently(t, &cdb::test_unit_ready(), DataDir::None, &mut [], Duration::from_secs(30), patience)
 }
 

@@ -28,6 +28,30 @@ const MEDIA_BYTES: [u64; 6] = [
     24_438_784 * 2048,
 ];
 
+struct AudioEntry {
+    path: PathBuf,
+    title: String,
+    artist: String,
+    sectors: u64,
+}
+
+/// What the burn dialog was opened for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum BurnKind {
+    #[default]
+    Data,
+    Image,
+    Audio,
+}
+
+/// Sectors on an 80- and a 74-minute CD.
+const CD_SECTORS: [u64; 2] = [360_000, 333_000];
+
+fn mmss(sectors: u64) -> String {
+    let secs = sectors / 75;
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
 struct DataEntry {
     name: String,
     path: PathBuf,
@@ -52,8 +76,8 @@ struct AppState {
     job_log: Vec<String>,
     /// The image file chosen on the Disc Images page, or why it could not be opened.
     image: Option<Result<ImageFile, String>>,
-    /// The burn dialog was opened for the chosen image rather than the compilation.
-    burn_image_mode: bool,
+    burn_kind: BurnKind,
+    audio: Vec<AudioEntry>,
     /// Whether the inserted disc can be saved as an image: its size, or the reason it cannot.
     read_source: Option<Result<u64, String>>,
     /// The erase plan shown in the confirmation dialog.
@@ -340,6 +364,94 @@ fn update_data_view(ui: &AppWindow, state: &Shared) {
     }
     update_images_view(ui, &s);
     update_erase_view(ui, &s);
+    update_audio_view(ui, &s);
+}
+
+fn audio_gap(ui: &AppWindow) -> u32 {
+    if ui.get_audio_gap_index() == 1 { 0 } else { 150 }
+}
+
+/// Total CD sectors for the track list, with gaps (the first track always has 2 s).
+fn audio_sectors(s: &AppState, gap: u32) -> u64 {
+    s.audio.iter().enumerate().map(|(i, t)| t.sectors + if i == 0 { 0 } else { gap as u64 }).sum()
+}
+
+fn update_audio_view(ui: &AppWindow, s: &AppState) {
+    let rows = s.audio.iter().enumerate().map(|(i, t)| {
+        vec![
+            (i + 1).to_string(),
+            t.title.clone(),
+            t.artist.clone(),
+            mmss(t.sectors),
+            t.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        ]
+    });
+    ui.set_audio_rows(table(rows));
+    let total = audio_sectors(s, audio_gap(ui));
+    let cap = CD_SECTORS[ui.get_audio_cd_index().clamp(0, 1) as usize];
+    let over = total > cap;
+    ui.set_audio_total_text(format!("{}  of  {}", mmss(total), mmss(cap)).into());
+    ui.set_audio_fill(total as f32 / cap as f32);
+    ui.set_audio_over(over);
+    let cd = matches!(s.disc_profile, Some(Profile::CD_R) | Some(Profile::CD_RW));
+    let free = s.disc_free.map(|b| b / 2048);
+    let fits = free.is_some_and(|f| total <= f);
+    let ok = !s.busy && !s.audio.is_empty() && cd && fits && !over;
+    ui.set_can_burn_audio(ok);
+    let hint = if s.busy {
+        "Please wait — a task is running.".to_string()
+    } else if s.audio.is_empty() {
+        "Add audio files to start.".to_string()
+    } else if over {
+        "The tracks are longer than the CD. Remove some.".to_string()
+    } else if !cd {
+        "Insert a blank CD-R or CD-RW.".to_string()
+    } else if !fits {
+        match free {
+            Some(f) => format!("The tracks do not fit on the inserted CD ({} free).", mmss(f)),
+            None => "The inserted CD is not blank. Erase a CD-RW on the Erase Disc page first.".to_string(),
+        }
+    } else {
+        format!("Ready to burn {} tracks.", s.audio.len())
+    };
+    ui.set_audio_hint(hint.into());
+    if ui.get_audio_selected() >= s.audio.len() as i32 {
+        ui.set_audio_selected(-1);
+    }
+}
+
+fn add_audio(weak: Weak<AppWindow>, state: Shared, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    if let Some(ui) = weak.upgrade() {
+        set_busy(&ui, &state, true, "Reading audio files…");
+    }
+    std::thread::spawn(move || {
+        let mut added = Vec::new();
+        let mut failed = Vec::new();
+        for p in paths {
+            match bc_audio::probe(&p) {
+                Ok(i) => added.push(AudioEntry {
+                    title: i.title.unwrap_or_else(|| p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()),
+                    artist: i.artist.unwrap_or_default(),
+                    sectors: i.sectors,
+                    path: p,
+                }),
+                Err(e) => failed.push(e.to_string()),
+            }
+        }
+        let st = state.clone();
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            let n = added.len();
+            st.lock().unwrap().audio.extend(added);
+            let msg = match failed.first() {
+                Some(e) => format!("Added {n} track(s); {} could not be read: {e}", failed.len()),
+                None => format!("Added {n} track(s)."),
+            };
+            set_busy(&ui, &st, false, &msg);
+        });
+    });
 }
 
 /// Refreshes the Erase Disc page from the inserted disc.
@@ -364,7 +476,8 @@ fn update_images_view(ui: &AppWindow, s: &AppState) {
         None => (vec![], "Choose an image file to burn.".to_string(), false, false, false),
         Some(Err(e)) => (vec![], e.clone(), false, true, false),
         Some(Ok(f)) => {
-            let bytes = f.bytes();
+            // Disc space is counted in 2048-byte sectors; audio layouts are measured in sectors.
+            let bytes = f.audio.as_ref().map(|l| l.sectors_from_zero() * 2048).unwrap_or_else(|| f.bytes());
             let rows = vec![
                 ("Format".to_string(), f.format.name().to_string()),
                 ("Size".to_string(), human_bytes(bytes)),
@@ -435,14 +548,25 @@ fn image_contents(f: &ImageFile) -> (Vec<Vec<String>>, String) {
 }
 
 /// Fills in and shows the burn dialog, for the compilation or for the chosen image file.
-fn open_burn_dialog(ui: &AppWindow, state: &Shared, image_mode: bool) {
+fn open_burn_dialog(ui: &AppWindow, state: &Shared, kind: BurnKind) {
     let mut st = state.lock().unwrap();
     let dev = st.drives.get(st.selected).map(|d| d.label.clone()).unwrap_or_default();
     let media = st.disc_profile.map(|p| p.name()).unwrap_or("disc");
     let free = st.disc_free.map(human_bytes).unwrap_or_default();
     let target = ("Target".to_string(), format!("{media} in drive {dev}  ({free} free)"));
-    let rows = if image_mode {
+    let mut dao = false;
+    let rows = if kind == BurnKind::Audio {
+        dao = true;
+        let gap = audio_gap(ui);
+        vec![
+            ("Tracks".to_string(), st.audio.len().to_string()),
+            ("Length".to_string(), mmss(audio_sectors(&st, gap))),
+            ("Gaps".to_string(), if gap == 0 { "none (gapless)".to_string() } else { "2 seconds".to_string() }),
+            target,
+        ]
+    } else if kind == BurnKind::Image {
         let Some(Ok(f)) = &st.image else { return };
+        dao = f.audio.is_some();
         vec![
             ("Image".to_string(), f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
             ("Format".to_string(), f.format.name().to_string()),
@@ -460,10 +584,19 @@ fn open_burn_dialog(ui: &AppWindow, state: &Shared, image_mode: bool) {
     };
     let (choices, default) = speed_choices(st.disc_profile, &st.write_speeds);
     st.speeds = choices.iter().map(|(_, k)| *k).collect();
-    st.burn_image_mode = image_mode;
+    st.burn_kind = kind;
     drop(st);
     let names: Vec<SharedString> = choices.into_iter().map(|(n, _)| n.into()).collect();
-    ui.set_burn_title(if image_mode { "Burn Image" } else { "Burn Data Disc" }.into());
+    ui.set_burn_title(
+        match kind {
+            BurnKind::Data => "Burn Data Disc",
+            BurnKind::Image => "Burn Image",
+            BurnKind::Audio => "Burn Audio CD",
+        }
+        .into(),
+    );
+    ui.set_burn_dao(dao);
+    ui.set_burn_simulate(false);
     ui.set_burn_rows(info_rows(&rows));
     ui.set_burn_speeds(ModelRc::new(VecModel::from(names)));
     ui.set_burn_speed_index(default as i32);
@@ -585,7 +718,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let (w, s) = (ui.as_weak(), state.clone());
         ui.on_open_burn_dialog(move || {
             if let Some(ui) = w.upgrade() {
-                open_burn_dialog(&ui, &s, false);
+                open_burn_dialog(&ui, &s, BurnKind::Data);
             }
         });
     }
@@ -593,7 +726,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let (w, s) = (ui.as_weak(), state.clone());
         ui.on_open_image_burn_dialog(move || {
             if let Some(ui) = w.upgrade() {
-                open_burn_dialog(&ui, &s, true);
+                open_burn_dialog(&ui, &s, BurnKind::Image);
             }
         });
     }
@@ -607,7 +740,21 @@ fn main() -> Result<(), slint::PlatformError> {
                 let st = s.lock().unwrap();
                 let idx = ui.get_burn_speed_index().max(0) as usize;
                 let write_kbs = st.speeds.get(idx).copied().flatten();
-                if st.burn_image_mode {
+                if st.burn_kind == BurnKind::Audio {
+                    let gap = audio_gap(&ui);
+                    let sources = st
+                        .audio
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| bc_burn::dao::AudioSource {
+                            path: t.path.clone(),
+                            title: Some(t.title.clone()),
+                            performer: Some(t.artist.clone()).filter(|a| !a.is_empty()),
+                            pregap: if i == 0 { 150 } else { gap },
+                        })
+                        .collect();
+                    (BurnSource::Audio { sources }, "Burning audio CD".to_string(), write_kbs)
+                } else if st.burn_kind == BurnKind::Image {
                     let Some(Ok(f)) = &st.image else { return };
                     let name = f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     (BurnSource::ImageFile(f.clone()), format!("Burning image \"{name}\""), write_kbs)
@@ -624,7 +771,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 verify: ui.get_burn_verify(),
             };
             let cancel = jobs::begin(&ui, &s, &title, true);
-            jobs::run_burn(ui.as_weak(), s.clone(), cancel, dev, source, settings);
+            jobs::run_burn(ui.as_weak(), s.clone(), cancel, dev, source, settings, ui.get_burn_simulate());
         });
     }
     {
@@ -643,6 +790,74 @@ fn main() -> Result<(), slint::PlatformError> {
             let sources = s.lock().unwrap().data.iter().map(|e| e.path.clone()).collect();
             let cancel = jobs::begin(&ui, &s, &format!("Creating image \"{label}\""), false);
             jobs::run_save_image(ui.as_weak(), s.clone(), cancel, sources, label, file_system(&ui), out);
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_add_audio(move || {
+            let files = rfd::FileDialog::new()
+                .set_title("Add audio tracks")
+                .add_filter("Audio files", bc_audio::EXTENSIONS)
+                .pick_files()
+                .unwrap_or_default();
+            add_audio(w.clone(), s.clone(), files);
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_move_audio(move |delta| {
+            let Some(ui) = w.upgrade() else { return };
+            let i = ui.get_audio_selected();
+            let j = i + delta;
+            {
+                let mut st = s.lock().unwrap();
+                if i < 0 || j < 0 || j as usize >= st.audio.len() {
+                    return;
+                }
+                st.audio.swap(i as usize, j as usize);
+            }
+            ui.set_audio_selected(j);
+            update_data_view(&ui, &s);
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_remove_audio(move || {
+            let Some(ui) = w.upgrade() else { return };
+            let i = ui.get_audio_selected();
+            {
+                let mut st = s.lock().unwrap();
+                if i >= 0 && (i as usize) < st.audio.len() {
+                    st.audio.remove(i as usize);
+                }
+            }
+            ui.set_audio_selected(-1);
+            update_data_view(&ui, &s);
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_clear_audio(move || {
+            let Some(ui) = w.upgrade() else { return };
+            s.lock().unwrap().audio.clear();
+            ui.set_audio_selected(-1);
+            update_data_view(&ui, &s);
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_audio_changed(move || {
+            if let Some(ui) = w.upgrade() {
+                update_data_view(&ui, &s);
+            }
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_open_audio_burn_dialog(move || {
+            if let Some(ui) = w.upgrade() {
+                open_burn_dialog(&ui, &s, BurnKind::Audio);
+            }
         });
     }
     {

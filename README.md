@@ -113,6 +113,13 @@
 - **SHA-256 checksums** of image files and of discs, so you can prove a copy is identical.
 - **Streaming:** images and burns are produced on the fly from your files. A 50 GB compilation never needs 50 GB of temporary space.
 
+### Audio CD
+
+- **Add WAV, FLAC, MP3 and Ogg Vorbis files**; titles and artists come from their tags. Anything that is not 44.1 kHz is resampled with a high-quality FFT resampler; 44.1 kHz files go to disc sample for sample.
+- **Reorder tracks**, choose 2-second gaps or **gapless**, and see the total time against an 80- or 74-minute CD.
+- **Disc-at-once writing** with ISRC codes, as CD players expect. A **simulation** mode rehearses the whole burn with the laser off.
+- **Audio and mixed-mode BIN/CUE images** burn the same way from the Disc Images page.
+
 ### Erase Disc
 
 - **Quick or full erase** of CD-RW and DVD-RW.
@@ -137,7 +144,7 @@
 | **DVD+R / DVD+R DL** | ✅ | |
 | **DVD+RW, DVD-RAM** | ✅ | |
 | **DVD-R / DVD-R DL / DVD-RW** | ✅ | Incremental recording; not yet tested on real media. |
-| **CD-R / CD-RW** | ✅ | Data, track-at-once; not yet tested on real media. Audio CDs come with the Audio CD milestone. |
+| **CD-R / CD-RW** | ✅ | Data (track-at-once) and audio (disc-at-once); not yet tested on real media. |
 | **Commercial DVD-Video / Blu-ray** | 🚫 | Copy-protected discs (CSS, AACS, BD+) are detected and never copied. |
 
 ## Roadmap
@@ -155,8 +162,8 @@ Bitflare is in early alpha. The sidebar already shows every module, and the ones
 | Disc Images: burn ISO and single-track BIN/CUE, create ISO from disc, checksums | ✅ Available |
 | Erase and format rewritable media | ✅ Available |
 | CD and DVD-R burning, ISO 9660 / Joliet, multi-session | ✅ Available |
-| Audio CD (WAV, FLAC, MP3, CD-Text) | ⏳ Next |
-| Rip Audio CD (secure mode, AccurateRip, FLAC) | ⏳ Planned |
+| Audio CD (WAV, FLAC, MP3, Ogg; audio BIN/CUE) | ✅ Available |
+| Rip Audio CD (secure mode, AccurateRip, FLAC) | ⏳ Next |
 | Copy Disc (1:1 CD, DVD, Blu-ray) | ⏳ Planned |
 | macOS drive support | ⏳ Planned |
 | Installers (MSI, `.dmg`, AppImage, `.deb`) | ⏳ Planned |
@@ -186,6 +193,9 @@ bitflare-cli checksum F:                                        # ...or of the d
 bitflare-cli erase --full F:                                    # show what a full erase would do...
 bitflare-cli erase --full --yes F:                              # ...and do it
 bitflare-cli format --no-spare --yes F:                         # format a BD-RE for maximum capacity
+bitflare-cli burn-audio --gap 0 *.flac                         # gapless audio CD
+bitflare-cli burn-audio --simulate a.mp3 b.wav                  # rehearse with the laser off
+bitflare-cli audio-info song.mp3                                # length and tags
 bitflare-cli eject F:
 bitflare-cli lock-test F:                            # check exclusive drive access (writes nothing)
 ```
@@ -224,6 +234,7 @@ crates/bc-drive   typed drive queries: inquiry, media profiles, disc and track i
                   TOC, capabilities, write speeds, copy-protection flags
 crates/bc-fs      the UDF 2.50 and ISO 9660 + Joliet builders, an ISO 9660 reader, cue sheets,
                   checksums, and the streamed image they produce
+crates/bc-audio   audio decoding (symphonia) and resampling (rubato) to CD audio
 crates/bc-burn    the write engine: target checks, write modes (sequential, track-at-once,
                   incremental, overwrite), multi-session, verification; disc reading; erasing
 crates/bc-gui     the Bitflare desktop app (Slint): theme, custom widgets, icons, jobs

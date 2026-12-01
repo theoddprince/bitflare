@@ -103,6 +103,17 @@ export component AppWindow inherits Window {
 
     in-out property <int> page: 1;
 
+    // Audio CD page
+    in property <[[string]]> audio-rows;
+    in-out property <int> audio-selected: -1;
+    in-out property <int> audio-gap-index: 0;
+    in-out property <int> audio-cd-index: 0;
+    in property <string> audio-total-text: "0:00 of 80:00";
+    in property <float> audio-fill;
+    in property <bool> audio-over;
+    in property <string> audio-hint;
+    in property <bool> can-burn-audio;
+
     // Disc Images page
     in property <string> image-path;
     in property <bool> image-loaded;
@@ -130,6 +141,9 @@ export component AppWindow inherits Window {
     in property <bool> can-burn;
     in-out property <bool> burn-dialog;
     in property <string> burn-title: "Burn Data Disc";
+    // Disc-at-once CD burns (audio): no verify or finalize choice, but a simulation option.
+    in property <bool> burn-dao;
+    in-out property <bool> burn-simulate;
     in property <[InfoRow]> burn-rows;
     in property <[string]> burn-speeds;
     in-out property <int> burn-speed-index;
@@ -166,6 +180,12 @@ export component AppWindow inherits Window {
     callback close-job();
     callback eject-after-job();
     callback copy-log();
+    callback add-audio();
+    callback move-audio(int);
+    callback remove-audio();
+    callback clear-audio();
+    callback audio-changed();
+    callback open-audio-burn-dialog();
     callback request-erase();
     callback start-erase();
     callback choose-image();
@@ -642,17 +662,169 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                if root.page == 2: PlannedPage {
-                    title: "Audio CD";
-                    subtitle: "Create a standard audio CD that plays in any CD player.";
-                    icon: @image-url("icons/music.svg");
-                    milestone: "the audio milestone";
-                    features: [
-                        "Add WAV, FLAC, MP3 and OGG files; they are decoded and resampled to 44.1 kHz / 16-bit stereo.",
-                        "Reorder tracks, set pauses between tracks, and see the total playing time against 74 / 80 minutes.",
-                        "Write CD-Text (album, artist, track titles) and ISRC codes.",
-                        "Disc-at-once writing for gapless albums, with optional volume normalization.",
-                    ];
+                if root.page == 2: VerticalLayout {
+                    padding: 28px;
+                    spacing: 16px;
+                    HorizontalLayout {
+                        PageHeader {
+                            title: "Audio CD";
+                            subtitle: "Make a standard audio CD from WAV, FLAC, MP3 and Ogg files. It plays in any CD player.";
+                            icon: @image-url("icons/music.svg");
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Button {
+                                    text: "Add Tracks";
+                                    icon: @image-url("icons/file-plus.svg");
+                                    enabled: !root.busy;
+                                    clicked => {
+                                        root.add-audio();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 14px;
+                        VerticalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: "GAP BETWEEN TRACKS";
+                                font-size: 10px;
+                                font-weight: 700;
+                                letter-spacing: 0.8px;
+                                color: Theme.text-2;
+                            }
+                            ComboBox {
+                                width: 260px;
+                                model: ["2 seconds  (standard)", "No gap  (gapless albums, live sets)"];
+                                current-index <=> root.audio-gap-index;
+                                selected(i) => {
+                                    root.audio-changed();
+                                }
+                            }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                        }
+                        VerticalLayout {
+                            alignment: end;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Button {
+                                    text: "Up";
+                                    enabled: root.audio-selected > 0 && !root.busy;
+                                    clicked => {
+                                        root.move-audio(-1);
+                                    }
+                                }
+                                Button {
+                                    text: "Down";
+                                    enabled: root.audio-selected >= 0 && root.audio-selected < root.audio-rows.length - 1 && !root.busy;
+                                    clicked => {
+                                        root.move-audio(1);
+                                    }
+                                }
+                                Button {
+                                    text: "Remove";
+                                    icon: @image-url("icons/trash.svg");
+                                    enabled: root.audio-selected >= 0 && !root.busy;
+                                    clicked => {
+                                        root.remove-audio();
+                                    }
+                                }
+                                Button {
+                                    text: "Clear";
+                                    kind: "ghost";
+                                    icon: @image-url("icons/x-circle.svg");
+                                    enabled: root.audio-rows.length > 0 && !root.busy;
+                                    clicked => {
+                                        root.clear-audio();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Table {
+                        vertical-stretch: 1;
+                        columns: [
+                            { title: "#", stretch: 0.05 },
+                            { title: "TITLE", stretch: 0.33 },
+                            { title: "ARTIST", stretch: 0.2 },
+                            { title: "LENGTH", stretch: 0.1 },
+                            { title: "FILE", stretch: 0.32 },
+                        ];
+                        rows: root.audio-rows;
+                        current-row <=> root.audio-selected;
+                        empty-text: "Add WAV, FLAC, MP3 or Ogg files. They are converted to CD audio (44.1 kHz, 16-bit stereo) when you burn.";
+                        empty-icon: @image-url("icons/music.svg");
+                    }
+                    Rectangle {
+                        background: Theme.surface;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        height: audio-footer.preferred-height;
+                        audio-footer := HorizontalLayout {
+                            padding: 14px;
+                            spacing: 16px;
+                            VerticalLayout {
+                                spacing: 6px;
+                                Text {
+                                    text: "CD LENGTH";
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.8px;
+                                    color: Theme.text-2;
+                                }
+                                ComboBox {
+                                    width: 160px;
+                                    model: ["80 minutes", "74 minutes"];
+                                    current-index <=> root.audio-cd-index;
+                                    selected(i) => {
+                                        root.audio-changed();
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 7px;
+                                alignment: center;
+                                Text {
+                                    text: root.audio-total-text;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    color: Theme.text;
+                                }
+                                ProgressBar {
+                                    value: root.audio-fill;
+                                    tone: root.audio-over ? "danger" : "accent";
+                                }
+                                Text {
+                                    text: root.audio-hint;
+                                    font-size: 11px;
+                                    color: root.audio-over ? Theme.danger : root.can-burn-audio ? Theme.success : Theme.text-2;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Button {
+                                    text: "Burn Audio CD";
+                                    kind: "primary";
+                                    icon: @image-url("icons/flame.svg");
+                                    enabled: root.can-burn-audio;
+                                    clicked => {
+                                        root.open-audio-burn-dialog();
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 if root.page == 3: PlannedPage {
                     title: "Copy Disc";
@@ -1090,7 +1262,7 @@ export component AppWindow inherits Window {
                         current-index <=> root.burn-speed-index;
                     }
                 }
-                VerticalLayout {
+                if !root.burn-dao: VerticalLayout {
                     spacing: 6px;
                     CheckBox {
                         text: "Verify data after burning (recommended)";
@@ -1101,9 +1273,22 @@ export component AppWindow inherits Window {
                         checked <=> root.burn-finalize;
                     }
                 }
+                if root.burn-dao: VerticalLayout {
+                    spacing: 6px;
+                    CheckBox {
+                        text: "Simulation only: rehearse the burn with the laser off (the disc stays blank)";
+                        checked <=> root.burn-simulate;
+                    }
+                    Text {
+                        text: "The CD is written in one pass (disc-at-once) and closed. Audio cannot be verified byte for byte, because drives read audio back with a small offset.";
+                        font-size: 11px;
+                        wrap: word-wrap;
+                        color: Theme.text-2;
+                    }
+                }
                 Banner {
                     tone: "warn";
-                    text: "Keep the disc in the drive and the computer awake until burning finishes. Cancelling a BD-R or DVD+R while it is being written leaves the disc unusable.";
+                    text: "Keep the disc in the drive and the computer awake until burning finishes. Cancelling while a write-once disc is being written leaves it unusable.";
                 }
                 HorizontalLayout {
                     alignment: end;
