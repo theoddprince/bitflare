@@ -12,52 +12,6 @@ export struct InfoRow {
     value: string,
 }
 
-component PlannedPage inherits VerticalLayout {
-    in property <string> title;
-    in property <string> subtitle;
-    in property <image> icon;
-    in property <[string]> features;
-    in property <string> milestone;
-
-    padding: 28px;
-    spacing: 18px;
-    alignment: start;
-
-    PageHeader {
-        title: root.title;
-        subtitle: root.subtitle;
-        icon: root.icon;
-    }
-    Card {
-        title: "What this module does";
-        icon: @image-url("icons/sparkle.svg");
-        for f in root.features: HorizontalLayout {
-            spacing: 10px;
-            VerticalLayout {
-                alignment: start;
-                padding-top: 1px;
-                Image {
-                    source: @image-url("icons/check.svg");
-                    width: 15px;
-                    height: 15px;
-                    colorize: Theme.accent;
-                }
-            }
-            Text {
-                text: f;
-                font-size: 13px;
-                wrap: word-wrap;
-                horizontal-stretch: 1;
-                color: Theme.text;
-            }
-        }
-    }
-    Banner {
-        tone: "info";
-        text: "In development — scheduled for " + root.milestone + ". The drive engine it builds on is already in place.";
-    }
-}
-
 component Overlay inherits Rectangle {
     background: #0f0c0aa6;
     TouchArea { }
@@ -128,6 +82,18 @@ export component AppWindow inherits Window {
     in property <string> rip-hint;
     in property <bool> can-rip;
 
+    // Copy page
+    in property <[InfoRow]> copy-source-rows;
+    in property <[string]> copy-targets: ["Same drive (swap discs)"];
+    in-out property <int> copy-target-index: 0;
+    in-out property <bool> copy-verify: true;
+    in-out property <bool> copy-simulate: false;
+    in-out property <string> copy-offset: "0";
+    in property <bool> copy-pending;
+    in property <string> copy-hint;
+    in property <bool> can-copy;
+    in property <bool> can-write-copy;
+
     // Disc Images page
     in property <string> image-path;
     in property <bool> image-loaded;
@@ -194,6 +160,10 @@ export component AppWindow inherits Window {
     callback close-job();
     callback eject-after-job();
     callback copy-log();
+    callback copy-changed();
+    callback start-copy();
+    callback write-copy();
+    callback discard-copy();
     callback rip-lookup();
     callback rip-choose-folder();
     callback start-rip();
@@ -843,17 +813,125 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                if root.page == 3: PlannedPage {
-                    title: "Copy Disc";
-                    subtitle: "Make an exact 1:1 copy of a CD, DVD or Blu-ray.";
-                    icon: @image-url("icons/copy.svg");
-                    milestone: "the disc copy milestone";
-                    features: [
-                        "Direct drive-to-drive copy, or copy through a temporary image with a single drive.",
-                        "CDs are copied raw with subchannel data, preserving mixed-mode, CD-Extra, pregaps, ISRC and CD-Text.",
-                        "DVD and Blu-ray copies are sector-exact, including dual-layer discs with the original layer break.",
-                        "Verification after writing. Commercially encrypted discs (CSS, AACS) are detected and are not copied.",
-                    ];
+                if root.page == 3: VerticalLayout {
+                    padding: 28px;
+                    spacing: 18px;
+                    alignment: start;
+                    PageHeader {
+                        title: "Copy Disc";
+                        subtitle: "Make a 1:1 copy of a data disc or an audio CD, with one drive or two.";
+                        icon: @image-url("icons/copy.svg");
+                    }
+                    HorizontalLayout {
+                        spacing: 18px;
+                        Card {
+                            title: "Source";
+                            icon: @image-url("icons/disc.svg");
+                            horizontal-stretch: 1;
+                            Text {
+                                text: "The disc in the drive selected at the top.";
+                                font-size: 12px;
+                                color: Theme.text-2;
+                            }
+                            VerticalLayout {
+                                spacing: 8px;
+                                for r in root.copy-source-rows: KeyValue {
+                                    key: r.key;
+                                    value: r.value;
+                                    key-width: 90px;
+                                }
+                            }
+                        }
+                        Card {
+                            title: "Target";
+                            icon: @image-url("icons/flame.svg");
+                            horizontal-stretch: 1;
+                            ComboBox {
+                                model: root.copy-targets;
+                                current-index <=> root.copy-target-index;
+                                selected(i) => {
+                                    root.copy-changed();
+                                }
+                            }
+                            CheckBox {
+                                text: "Verify data copies after writing (recommended)";
+                                checked <=> root.copy-verify;
+                            }
+                            CheckBox {
+                                text: "Audio CDs: simulation only (laser off)";
+                                checked <=> root.copy-simulate;
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Read offset (audio)";
+                                    vertical-alignment: center;
+                                    font-size: 12px;
+                                    color: Theme.text;
+                                }
+                                LineEdit {
+                                    width: 90px;
+                                    text <=> root.copy-offset;
+                                    placeholder: "0";
+                                }
+                                Text {
+                                    text: "samples";
+                                    vertical-alignment: center;
+                                    font-size: 12px;
+                                    color: Theme.text-2;
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        background: Theme.surface;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        height: copy-footer.preferred-height;
+                        copy-footer := HorizontalLayout {
+                            padding: 14px;
+                            spacing: 12px;
+                            Text {
+                                text: root.copy-hint;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                                color: root.copy-pending ? Theme.accent-text : root.can-copy ? Theme.success : Theme.text-2;
+                            }
+                            if root.copy-pending: Button {
+                                text: "Discard";
+                                kind: "ghost";
+                                enabled: !root.busy;
+                                clicked => {
+                                    root.discard-copy();
+                                }
+                            }
+                            if root.copy-pending: Button {
+                                text: "Write Copy";
+                                kind: "primary";
+                                icon: @image-url("icons/flame.svg");
+                                enabled: root.can-write-copy;
+                                clicked => {
+                                    root.write-copy();
+                                }
+                            }
+                            if !root.copy-pending: Button {
+                                text: "Copy";
+                                kind: "primary";
+                                icon: @image-url("icons/copy.svg");
+                                enabled: root.can-copy;
+                                clicked => {
+                                    root.start-copy();
+                                }
+                            }
+                        }
+                    }
+                    Banner {
+                        tone: "info";
+                        text: "The source is read completely into a temporary file first, so one drive is enough. Commercially protected DVDs and Blu-rays (CSS, AACS) are refused. Multi-session CDs, and the layer break of dual-layer DVD-Video, are not copied yet.";
+                    }
                 }
                 if root.page == 4: VerticalLayout {
                     padding: 28px;

@@ -155,6 +155,25 @@ enum Cmd {
         #[arg(long)]
         accuraterip: bool,
     },
+    /// Copy a disc 1:1 (data discs, audio and mixed-mode CDs), through a temporary image
+    Copy {
+        /// Source drive. Defaults to the only drive present.
+        #[arg(long)]
+        from: Option<String>,
+        /// Target drive; omit to swap discs in the source drive
+        #[arg(long)]
+        to: Option<String>,
+        /// Read offset in samples, for audio tracks
+        #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
+        offset: i32,
+        #[arg(long)]
+        speed: Option<f64>,
+        #[arg(long)]
+        no_verify: bool,
+        /// CDs written disc-at-once: rehearse with the laser off
+        #[arg(long)]
+        simulate: bool,
+    },
     /// Show the length and tags of audio files, decoding each once to check it
     AudioInfo {
         #[arg(required = true)]
@@ -191,6 +210,17 @@ fn main() -> Result<()> {
         Cmd::LsImage { image } => ls_image(&image),
         Cmd::AudioInfo { files } => audio_info(&files),
         Cmd::CdInfo { drive } => cd_info(&resolve(drive)?),
+        Cmd::Copy {
+            from,
+            to,
+            offset,
+            speed,
+            no_verify,
+            simulate,
+        } => {
+            let from = resolve(from)?;
+            copy_disc(&from, to.as_deref(), offset, speed, !no_verify, simulate)
+        }
         Cmd::Rip {
             drive,
             out,
@@ -434,6 +464,41 @@ fn checksum(target: &str) -> Result<()> {
         println!("
 {}  {target} ({} sectors)", s.sha256, s.sectors);
     }
+    Ok(())
+}
+
+fn copy_disc(from: &str, to: Option<&str>, offset: i32, speed: Option<f64>, verify: bool, simulate: bool) -> Result<()> {
+    use bc_burn::copy::{self, CopyWriteSettings};
+    let cancel = AtomicBool::new(false);
+    let rip = bc_burn::rip::RipSettings { read_offset: offset, ..Default::default() };
+    let copy = {
+        let mut src = Drive::open(from).with_context(|| format!("opening {from}"))?;
+        let c = copy::read_source(&mut src, &rip, &std::env::temp_dir(), &cancel, &mut printer())?;
+        println!("
+Read {}", c.summary);
+        if to.is_none() {
+            src.eject()?;
+            print!("Insert a blank disc into {from} and press Enter... ");
+            std::io::stdout().flush()?;
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            let _ = src.load();
+        }
+        c
+    };
+    let target = to.unwrap_or(from);
+    let mut dst = Drive::open(target).with_context(|| format!("opening {target}"))?;
+    // Give the drive time to spin the new disc up.
+    for _ in 0..60 {
+        if matches!(dst.media_state()?, MediaState::Ready) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    let settings = CopyWriteSettings { write_kbs: speed_kbs(&mut dst, speed)?, verify, simulate };
+    copy::write_copy(&mut dst, &copy, &settings, &cancel, &mut printer())?;
+    println!("
+Copy finished.");
     Ok(())
 }
 

@@ -577,3 +577,112 @@ pub fn run_rip(
         }
     });
 }
+
+/// Reads the source disc for a copy. With a target drive, writes it there right away;
+/// otherwise keeps it as the pending copy and opens the tray for a blank disc.
+pub fn run_copy(
+    weak: Weak<AppWindow>,
+    state: Shared,
+    cancel: Arc<AtomicBool>,
+    source: DevicePath,
+    target: Option<DevicePath>,
+    rip: bc_burn::rip::RipSettings,
+    write: bc_burn::copy::CopyWriteSettings,
+) {
+    std::thread::spawn(move || {
+        let mut job = JobUi::new(weak, state.clone());
+        let mut drive = match bc_drive::Drive::open(&source.path) {
+            Ok(d) => d,
+            Err(e) => return job.finish(false, format!("Cannot open drive {}: {e}", source.label), false),
+        };
+        let read = bc_burn::copy::read_source(&mut drive, &rip, &std::env::temp_dir(), &cancel, &mut |e| match e {
+            Event::Phase(p) => job.phase(p.label(), 0),
+            Event::Progress { done, total } => job.progress(done * 2048, total * 2048),
+            Event::Log(l) => job.log(l),
+        });
+        let copy = match read {
+            Ok(c) => Arc::new(c),
+            Err(BurnError::Cancelled) => return job.finish(false, "Copy cancelled while reading.".into(), false),
+            Err(e) => {
+                job.log(format!("Error: {e}"));
+                return job.finish(false, e.to_string(), false);
+            }
+        };
+        job.log(format!("Read the source: {}", copy.summary));
+        let Some(target) = target else {
+            let _ = drive.eject();
+            state.lock().unwrap().pending_copy = Some(copy.clone());
+            return job.finish(
+                true,
+                format!("Read {}. Insert a blank disc into {} and click Write Copy.", copy.summary, source.label),
+                false,
+            );
+        };
+        drop(drive);
+        write_pending(&mut job, &target, &copy, &write, &cancel, &state);
+    });
+}
+
+/// Writes a pending copy to the disc in `target`.
+pub fn run_write_copy(
+    weak: Weak<AppWindow>,
+    state: Shared,
+    cancel: Arc<AtomicBool>,
+    target: DevicePath,
+    copy: Arc<bc_burn::copy::DiscCopy>,
+    write: bc_burn::copy::CopyWriteSettings,
+) {
+    std::thread::spawn(move || {
+        let mut job = JobUi::new(weak, state.clone());
+        write_pending(&mut job, &target, &copy, &write, &cancel, &state);
+    });
+}
+
+fn write_pending(
+    job: &mut JobUi,
+    target: &DevicePath,
+    copy: &Arc<bc_burn::copy::DiscCopy>,
+    write: &bc_burn::copy::CopyWriteSettings,
+    cancel: &AtomicBool,
+    state: &Shared,
+) {
+    let mut drive = match bc_drive::Drive::open(&target.path) {
+        Ok(d) => d,
+        Err(e) => return finish_ref(job, false, format!("Cannot open drive {}: {e}", target.label), false),
+    };
+    let unit = if copy.is_cd_layout() { 2352 } else { 2048 };
+    let mut writing_started = false;
+    let result = bc_burn::copy::write_copy(&mut drive, copy, write, cancel, &mut |e| match e {
+        Event::Phase(p) => {
+            writing_started |= p == bc_burn::Phase::Writing;
+            job.phase(p.label(), 0);
+        }
+        Event::Progress { done, total } => job.progress(done * unit, total * unit),
+        Event::Log(l) => job.log(l),
+    });
+    drop(drive);
+    match result {
+        Ok(()) if write.simulate && copy.is_cd_layout() => {
+            finish_ref(job, true, "Simulation finished without errors. Turn simulation off and click Write Copy to write the disc.".into(), false)
+        }
+        Ok(()) => {
+            state.lock().unwrap().pending_copy = None;
+            let verified = if write.verify && !copy.is_cd_layout() { " and verified" } else { "" };
+            finish_ref(job, true, format!("Copy written{verified}: {}.", copy.summary), true);
+        }
+        Err(BurnError::Cancelled) => {
+            let msg = if writing_started { "Writing was cancelled; the disc is incomplete. The copy is kept so you can try another disc." } else { "Cancelled before anything was written." };
+            finish_ref(job, false, msg.into(), false);
+        }
+        Err(e) => {
+            job.log(format!("Error: {e}"));
+            finish_ref(job, false, format!("{e} The copy is kept so you can try again."), false);
+        }
+    }
+}
+
+/// `finish` for a job that is borrowed (the copy helpers share one `JobUi`).
+fn finish_ref(job: &mut JobUi, ok: bool, message: String, can_eject: bool) {
+    let taken = std::mem::replace(job, JobUi::new(job.weak.clone(), job.state.clone()));
+    taken.finish(ok, message, can_eject);
+}

@@ -85,6 +85,8 @@ struct AppState {
     /// Per-track results of the last rip, shown in the track list.
     rip_results: Vec<(u8, String)>,
     drive_name: String,
+    /// A disc read for copying, waiting for a blank disc.
+    pending_copy: Option<Arc<bc_burn::copy::DiscCopy>>,
     /// Whether the inserted disc can be saved as an image: its size, or the reason it cannot.
     read_source: Option<Result<u64, String>>,
     /// The erase plan shown in the confirmation dialog.
@@ -382,6 +384,61 @@ fn update_data_view(ui: &AppWindow, state: &Shared) {
     update_erase_view(ui, &s);
     update_audio_view(ui, &s);
     update_rip_view(ui, &s);
+    update_copy_view(ui, &s);
+}
+
+fn update_copy_view(ui: &AppWindow, s: &AppState) {
+    let drive = s.drives.get(s.selected).map(|d| d.label.clone()).unwrap_or_else(|| "—".into());
+    let media = s.disc_profile.map(|p| p.name()).unwrap_or(if s.has_disc == Some(true) { "unknown" } else { "no disc" });
+    let mut rows = vec![("Drive".to_string(), drive), ("Disc".to_string(), media.to_string())];
+    match (&s.rip_disc, &s.read_source) {
+        (Some(cd), _) => rows.push(("Contents".to_string(), format!("{} tracks", cd.tracks.len()))),
+        (None, Some(Ok(bytes))) => rows.push(("To copy".to_string(), human_bytes(*bytes))),
+        (None, Some(Err(e))) if s.has_disc == Some(true) => rows.push(("Note".to_string(), e.clone())),
+        _ => {}
+    }
+    ui.set_copy_source_rows(info_rows(&rows));
+    let mut targets: Vec<SharedString> = vec!["Same drive (swap discs)".into()];
+    for (i, d) in s.drives.iter().enumerate() {
+        if i != s.selected {
+            targets.push(format!("Drive {}", d.label).into());
+        }
+    }
+    ui.set_copy_targets(ModelRc::new(VecModel::from(targets)));
+    let readable = s.rip_disc.is_some() || matches!(s.read_source, Some(Ok(_)));
+    ui.set_copy_pending(s.pending_copy.is_some());
+    ui.set_can_copy(!s.busy && readable);
+    let blank_target = s.disc_profile.is_some_and(|p| p.is_recordable());
+    ui.set_can_write_copy(!s.busy && s.pending_copy.is_some() && blank_target);
+    let hint = if let Some(c) = &s.pending_copy {
+        if blank_target {
+            format!("Copy of {} is ready. Click Write Copy to burn it to the inserted disc.", c.summary)
+        } else {
+            format!("Copy of {} is ready. Insert a blank disc to write it.", c.summary)
+        }
+    } else if s.busy {
+        "Please wait — a task is running.".to_string()
+    } else if readable {
+        "Ready to copy.".to_string()
+    } else if s.has_disc == Some(true) {
+        "This disc cannot be copied (see the note on the left).".to_string()
+    } else {
+        "Insert the disc you want to copy.".to_string()
+    };
+    ui.set_copy_hint(hint.into());
+}
+
+/// The target drive chosen on the Copy page; `None` means "swap discs in the same drive".
+fn copy_target(ui: &AppWindow, s: &AppState) -> Option<DevicePath> {
+    let i = ui.get_copy_target_index();
+    if i <= 0 {
+        return None;
+    }
+    s.drives.iter().enumerate().filter(|(k, _)| *k != s.selected).map(|(_, d)| d.clone()).nth(i as usize - 1)
+}
+
+fn copy_write_settings(ui: &AppWindow) -> bc_burn::copy::CopyWriteSettings {
+    bc_burn::copy::CopyWriteSettings { write_kbs: None, verify: ui.get_copy_verify(), simulate: ui.get_copy_simulate() }
 }
 
 fn update_rip_view(ui: &AppWindow, s: &AppState) {
@@ -853,6 +910,53 @@ fn main() -> Result<(), slint::PlatformError> {
             let sources = s.lock().unwrap().data.iter().map(|e| e.path.clone()).collect();
             let cancel = jobs::begin(&ui, &s, &format!("Creating image \"{label}\""), false);
             jobs::run_save_image(ui.as_weak(), s.clone(), cancel, sources, label, file_system(&ui), out);
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_copy_changed(move || {
+            if let Some(ui) = w.upgrade() {
+                update_data_view(&ui, &s);
+            }
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_start_copy(move || {
+            let Some(ui) = w.upgrade() else { return };
+            let Some(source) = current_drive(&s) else { return };
+            let offset_text = ui.get_copy_offset().trim().to_string();
+            let Ok(read_offset) = (if offset_text.is_empty() { Ok(0) } else { offset_text.parse::<i32>() }) else {
+                ui.set_status_text(format!("\"{offset_text}\" is not a read offset. Enter a whole number of samples.").into());
+                return;
+            };
+            let target = copy_target(&ui, &s.lock().unwrap());
+            let rip = bc_burn::rip::RipSettings { read_offset, ..Default::default() };
+            let title = match &target {
+                Some(t) => format!("Copying {} to {}", source.label, t.label),
+                None => format!("Reading {} for copying", source.label),
+            };
+            let cancel = jobs::begin(&ui, &s, &title, true);
+            jobs::run_copy(ui.as_weak(), s.clone(), cancel, source, target, rip, copy_write_settings(&ui));
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_write_copy(move || {
+            let Some(ui) = w.upgrade() else { return };
+            let Some(target) = current_drive(&s) else { return };
+            let Some(copy) = s.lock().unwrap().pending_copy.clone() else { return };
+            let cancel = jobs::begin(&ui, &s, "Writing copy", true);
+            jobs::run_write_copy(ui.as_weak(), s.clone(), cancel, target, copy, copy_write_settings(&ui));
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_discard_copy(move || {
+            let Some(ui) = w.upgrade() else { return };
+            s.lock().unwrap().pending_copy = None;
+            update_data_view(&ui, &s);
+            ui.set_status_text("The read copy was discarded and its temporary files deleted.".into());
         });
     }
     {
