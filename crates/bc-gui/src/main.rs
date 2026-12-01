@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use bc_burn::{BD_1X_KBS, BurnSettings, DVD_1X_KBS};
 use bc_drive::{MediaFamily, Profile};
+use bc_fs::image_file::{self, ImageFile};
 use bc_scsi::DevicePath;
+use jobs::BurnSource;
 use report::{Report, human_bytes};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 
@@ -48,6 +50,12 @@ struct AppState {
     job_cancel: Arc<AtomicBool>,
     /// Full log of the current or last job, for "Copy Log".
     job_log: Vec<String>,
+    /// The image file chosen on the Disc Images page, or why it could not be opened.
+    image: Option<Result<ImageFile, String>>,
+    /// The burn dialog was opened for the chosen image rather than the compilation.
+    burn_image_mode: bool,
+    /// Whether the inserted disc can be saved as an image: its size, or the reason it cannot.
+    read_source: Option<Result<u64, String>>,
 }
 
 type Shared = Arc<Mutex<AppState>>;
@@ -192,6 +200,7 @@ pub(crate) fn load_info(weak: Weak<AppWindow>, state: Shared) {
                         s.disc_free = None;
                         s.disc_profile = None;
                         s.write_speeds.clear();
+                        s.read_source = Some(Err(e.clone()));
                     }
                     set_busy(&ui, &st, false, &e);
                     update_data_view(&ui, &st);
@@ -214,6 +223,7 @@ fn apply_report(ui: &AppWindow, state: &Shared, r: Report) {
         s.has_disc = Some(r.has_disc);
         s.disc_profile = r.has_disc.then_some(r.profile);
         s.write_speeds = r.write_speeds.clone();
+        s.read_source = Some(r.read_source.clone());
     }
     update_data_view(ui, state);
 }
@@ -302,6 +312,90 @@ fn update_data_view(ui: &AppWindow, state: &Shared) {
     if ui.get_data_selected() >= s.data.len() as i32 {
         ui.set_data_selected(-1);
     }
+    update_images_view(ui, &s);
+}
+
+/// Refreshes the Disc Images page from the chosen image and the inserted disc.
+fn update_images_view(ui: &AppWindow, s: &AppState) {
+    let (rows, hint, loaded, error, can_burn) = match &s.image {
+        None => (vec![], "Choose an image file to burn.".to_string(), false, false, false),
+        Some(Err(e)) => (vec![], e.clone(), false, true, false),
+        Some(Ok(f)) => {
+            let bytes = f.image.bytes();
+            let rows = vec![
+                ("Format".to_string(), f.format.name().to_string()),
+                ("Size".to_string(), human_bytes(bytes)),
+                ("Contents".to_string(), f.note.clone()),
+            ];
+            let fits = s.disc_free.is_some_and(|free| bytes <= free);
+            let hint = if s.busy {
+                "Please wait — a task is running.".to_string()
+            } else if fits {
+                "Ready to burn.".to_string()
+            } else if let Some(free) = s.disc_free {
+                format!("The image is larger than the free space on the inserted disc ({}).", human_bytes(free))
+            } else {
+                "Insert a blank or rewritable disc to burn.".to_string()
+            };
+            (rows, hint, true, false, fits && !s.busy)
+        }
+    };
+    ui.set_image_rows(info_rows(&rows));
+    ui.set_image_hint(hint.into());
+    ui.set_image_loaded(loaded);
+    ui.set_image_error(error);
+    ui.set_can_burn_image(can_burn);
+
+    let media = s.disc_profile.map(|p| p.name()).unwrap_or("—");
+    let drive = s.drives.get(s.selected).map(|d| d.label.clone()).unwrap_or_else(|| "—".into());
+    let mut source = vec![("Drive".to_string(), drive), ("Disc".to_string(), media.to_string())];
+    let (hint, can_read) = match &s.read_source {
+        Some(Ok(bytes)) => {
+            source.push(("To read".to_string(), human_bytes(*bytes)));
+            (if s.busy { "Please wait — a task is running." } else { "Ready to read." }.to_string(), !s.busy)
+        }
+        Some(Err(e)) => (e.clone(), false),
+        None => ("Insert a data disc to save it as an image.".to_string(), false),
+    };
+    ui.set_source_rows(info_rows(&source));
+    ui.set_read_hint(hint.into());
+    ui.set_can_read_disc(can_read);
+}
+
+/// Fills in and shows the burn dialog, for the compilation or for the chosen image file.
+fn open_burn_dialog(ui: &AppWindow, state: &Shared, image_mode: bool) {
+    let mut st = state.lock().unwrap();
+    let dev = st.drives.get(st.selected).map(|d| d.label.clone()).unwrap_or_default();
+    let media = st.disc_profile.map(|p| p.name()).unwrap_or("disc");
+    let free = st.disc_free.map(human_bytes).unwrap_or_default();
+    let target = ("Target".to_string(), format!("{media} in drive {dev}  ({free} free)"));
+    let rows = if image_mode {
+        let Some(Ok(f)) = &st.image else { return };
+        vec![
+            ("Image".to_string(), f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            ("Format".to_string(), f.format.name().to_string()),
+            ("Size".to_string(), human_bytes(f.image.bytes())),
+            target,
+        ]
+    } else {
+        let total: u64 = st.data.iter().map(|e| e.bytes).sum();
+        vec![
+            ("Volume".to_string(), volume_label(ui)),
+            ("Contents".to_string(), format!("{} item(s), {}", st.data.len(), human_bytes(total))),
+            ("File system".to_string(), "UDF 2.50".to_string()),
+            target,
+        ]
+    };
+    let (choices, default) = speed_choices(st.disc_profile, &st.write_speeds);
+    st.speeds = choices.iter().map(|(_, k)| *k).collect();
+    st.burn_image_mode = image_mode;
+    drop(st);
+    let names: Vec<SharedString> = choices.into_iter().map(|(n, _)| n.into()).collect();
+    ui.set_burn_title(if image_mode { "Burn Image" } else { "Burn Data Disc" }.into());
+    ui.set_burn_rows(info_rows(&rows));
+    ui.set_burn_speeds(ModelRc::new(VecModel::from(names)));
+    ui.set_burn_speed_index(default as i32);
+    ui.set_burn_dialog(true);
 }
 
 fn add_paths(weak: Weak<AppWindow>, state: Shared, paths: Vec<PathBuf>) {
@@ -418,29 +512,17 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let (w, s) = (ui.as_weak(), state.clone());
         ui.on_open_burn_dialog(move || {
-            let Some(ui) = w.upgrade() else { return };
-            let (rows, speeds, default) = {
-                let mut st = s.lock().unwrap();
-                let total: u64 = st.data.iter().map(|e| e.bytes).sum();
-                let items = st.data.len();
-                let dev = st.drives.get(st.selected).map(|d| d.label.clone()).unwrap_or_default();
-                let media = st.disc_profile.map(|p| p.name()).unwrap_or("disc");
-                let (choices, default) = speed_choices(st.disc_profile, &st.write_speeds);
-                st.speeds = choices.iter().map(|(_, k)| *k).collect();
-                let free = st.disc_free.map(human_bytes).unwrap_or_default();
-                let rows = vec![
-                    ("Volume".to_string(), volume_label(&ui)),
-                    ("Contents".to_string(), format!("{items} item(s), {}", human_bytes(total))),
-                    ("File system".to_string(), "UDF 2.50".to_string()),
-                    ("Target".to_string(), format!("{media} in drive {dev}  ({free} free)")),
-                ];
-                let names: Vec<SharedString> = choices.into_iter().map(|(n, _)| n.into()).collect();
-                (rows, names, default)
-            };
-            ui.set_burn_rows(info_rows(&rows));
-            ui.set_burn_speeds(ModelRc::new(VecModel::from(speeds)));
-            ui.set_burn_speed_index(default as i32);
-            ui.set_burn_dialog(true);
+            if let Some(ui) = w.upgrade() {
+                open_burn_dialog(&ui, &s, false);
+            }
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_open_image_burn_dialog(move || {
+            if let Some(ui) = w.upgrade() {
+                open_burn_dialog(&ui, &s, true);
+            }
         });
     }
     {
@@ -449,22 +531,27 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(ui) = w.upgrade() else { return };
             ui.set_burn_dialog(false);
             let Some(dev) = current_drive(&s) else { return };
-            let (sources, write_kbs) = {
+            let (source, title, write_kbs) = {
                 let st = s.lock().unwrap();
                 let idx = ui.get_burn_speed_index().max(0) as usize;
-                (
-                    st.data.iter().map(|e| e.path.clone()).collect::<Vec<_>>(),
-                    st.speeds.get(idx).copied().flatten(),
-                )
+                let write_kbs = st.speeds.get(idx).copied().flatten();
+                if st.burn_image_mode {
+                    let Some(Ok(f)) = &st.image else { return };
+                    let name = f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    (BurnSource::ImageFile(f.clone()), format!("Burning image \"{name}\""), write_kbs)
+                } else {
+                    let label = volume_label(&ui);
+                    let sources = st.data.iter().map(|e| e.path.clone()).collect();
+                    (BurnSource::Compilation { sources, label: label.clone() }, format!("Burning \"{label}\""), write_kbs)
+                }
             };
             let settings = BurnSettings {
                 write_kbs,
                 finalize: ui.get_burn_finalize(),
                 verify: ui.get_burn_verify(),
             };
-            let label = volume_label(&ui);
-            let cancel = jobs::begin(&ui, &s, &format!("Burning \"{label}\""), true);
-            jobs::run_burn(ui.as_weak(), s.clone(), cancel, dev, sources, label, settings);
+            let cancel = jobs::begin(&ui, &s, &title, true);
+            jobs::run_burn(ui.as_weak(), s.clone(), cancel, dev, source, settings);
         });
     }
     {
@@ -483,6 +570,58 @@ fn main() -> Result<(), slint::PlatformError> {
             let sources = s.lock().unwrap().data.iter().map(|e| e.path.clone()).collect();
             let cancel = jobs::begin(&ui, &s, &format!("Creating image \"{label}\""), false);
             jobs::run_save_image(ui.as_weak(), s.clone(), cancel, sources, label, out);
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_choose_image(move || {
+            let Some(ui) = w.upgrade() else { return };
+            let Some(path) = rfd::FileDialog::new()
+                .set_title("Choose a disc image to burn")
+                .add_filter("Disc images", image_file::EXTENSIONS)
+                .add_filter("All files", &["*"])
+                .pick_file()
+            else {
+                return;
+            };
+            ui.set_image_path(path.display().to_string().into());
+            s.lock().unwrap().image = Some(image_file::open(&path).map_err(|e| e.to_string()));
+            update_data_view(&ui, &s);
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_checksum_image(move || {
+            let Some(ui) = w.upgrade() else { return };
+            let Some(Ok(file)) = s.lock().unwrap().image.clone() else { return };
+            let cancel = jobs::begin(&ui, &s, "Image checksum", false);
+            jobs::run_checksum_image(ui.as_weak(), s.clone(), cancel, file);
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_read_disc(move || {
+            let Some(ui) = w.upgrade() else { return };
+            let Some(dev) = current_drive(&s) else { return };
+            let Some(out) = rfd::FileDialog::new()
+                .set_title("Save disc as image")
+                .set_file_name("disc.iso")
+                .add_filter("ISO image", &["iso"])
+                .save_file()
+            else {
+                return;
+            };
+            let cancel = jobs::begin(&ui, &s, &format!("Creating image from drive {}", dev.label), false);
+            jobs::run_read_disc(ui.as_weak(), s.clone(), cancel, dev, Some(out));
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_checksum_disc(move || {
+            let Some(ui) = w.upgrade() else { return };
+            let Some(dev) = current_drive(&s) else { return };
+            let cancel = jobs::begin(&ui, &s, &format!("Disc checksum, drive {}", dev.label), false);
+            jobs::run_read_disc(ui.as_weak(), s.clone(), cancel, dev, None);
         });
     }
     {

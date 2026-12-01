@@ -103,9 +103,21 @@ export component AppWindow inherits Window {
 
     in-out property <int> page: 1;
 
+    // Disc Images page
+    in property <string> image-path;
+    in property <bool> image-loaded;
+    in property <bool> image-error;
+    in property <[InfoRow]> image-rows;
+    in property <string> image-hint: "Choose an image file to burn.";
+    in property <bool> can-burn-image;
+    in property <[InfoRow]> source-rows;
+    in property <string> read-hint;
+    in property <bool> can-read-disc;
+
     // Burn dialog
     in property <bool> can-burn;
     in-out property <bool> burn-dialog;
+    in property <string> burn-title: "Burn Data Disc";
     in property <[InfoRow]> burn-rows;
     in property <[string]> burn-speeds;
     in-out property <int> burn-speed-index;
@@ -141,6 +153,11 @@ export component AppWindow inherits Window {
     callback close-job();
     callback eject-after-job();
     callback copy-log();
+    callback choose-image();
+    callback open-image-burn-dialog();
+    callback checksum-image();
+    callback read-disc();
+    callback checksum-disc();
 
     init => {
         Palette.color-scheme = ColorScheme.light;
@@ -631,17 +648,144 @@ export component AppWindow inherits Window {
                         "Verification after writing. Commercially encrypted discs (CSS, AACS) are detected and are not copied.",
                     ];
                 }
-                if root.page == 4: PlannedPage {
-                    title: "Disc Images";
-                    subtitle: "Save discs to image files and burn images back to disc.";
-                    icon: @image-url("icons/layers.svg");
-                    milestone: "the disc image milestone";
-                    features: [
-                        "Create ISO images of data discs and BIN/CUE images of CDs (including audio and mixed-mode).",
-                        "Burn ISO, BIN/CUE and other supported images to CD, DVD and Blu-ray.",
-                        "Browse the contents of ISO and UDF images without mounting them.",
-                        "Checksum verification of images and of burned discs.",
-                    ];
+                if root.page == 4: VerticalLayout {
+                    padding: 28px;
+                    spacing: 18px;
+                    alignment: start;
+                    PageHeader {
+                        title: "Disc Images";
+                        subtitle: "Burn image files to disc, and save data discs as image files.";
+                        icon: @image-url("icons/layers.svg");
+                    }
+                    HorizontalLayout {
+                        spacing: 18px;
+                        Card {
+                            title: "Burn an image to disc";
+                            icon: @image-url("icons/flame.svg");
+                            horizontal-stretch: 1;
+                            Text {
+                                text: "ISO images, and BIN/CUE images with a single data track. Burned to BD-R, BD-RE, DVD+R or DVD+RW, then verified.";
+                                font-size: 12px;
+                                wrap: word-wrap;
+                                color: Theme.text-2;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 34px;
+                                    border-radius: 7px;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    background: Theme.surface-2;
+                                    Text {
+                                        x: 10px;
+                                        width: parent.width - 20px;
+                                        text: root.image-path == "" ? "No image selected" : root.image-path;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                        font-size: 12px;
+                                        color: root.image-path == "" ? Theme.text-3 : Theme.text;
+                                    }
+                                }
+                                Button {
+                                    text: "Choose Image";
+                                    icon: @image-url("icons/file-plus.svg");
+                                    enabled: !root.busy;
+                                    clicked => {
+                                        root.choose-image();
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 8px;
+                                for r in root.image-rows: KeyValue {
+                                    key: r.key;
+                                    value: r.value;
+                                    key-width: 90px;
+                                }
+                            }
+                            Text {
+                                text: root.image-hint;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                                color: root.image-error ? Theme.danger : root.can-burn-image ? Theme.success : Theme.text-2;
+                            }
+                            HorizontalLayout {
+                                alignment: end;
+                                spacing: 8px;
+                                Button {
+                                    text: "Checksum";
+                                    kind: "ghost";
+                                    icon: @image-url("icons/check.svg");
+                                    enabled: root.image-loaded && !root.busy;
+                                    clicked => {
+                                        root.checksum-image();
+                                    }
+                                }
+                                Button {
+                                    text: "Burn Image";
+                                    kind: "primary";
+                                    icon: @image-url("icons/flame.svg");
+                                    enabled: root.can-burn-image;
+                                    clicked => {
+                                        root.open-image-burn-dialog();
+                                    }
+                                }
+                            }
+                        }
+                        Card {
+                            title: "Create an image from a disc";
+                            icon: @image-url("icons/save.svg");
+                            horizontal-stretch: 1;
+                            Text {
+                                text: "Saves the data disc in the selected drive as an .iso file, sector by sector, with a SHA-256 checksum.";
+                                font-size: 12px;
+                                wrap: word-wrap;
+                                color: Theme.text-2;
+                            }
+                            VerticalLayout {
+                                spacing: 8px;
+                                for r in root.source-rows: KeyValue {
+                                    key: r.key;
+                                    value: r.value;
+                                    key-width: 90px;
+                                }
+                            }
+                            Text {
+                                text: root.read-hint;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                                color: root.can-read-disc ? Theme.success : Theme.text-2;
+                            }
+                            HorizontalLayout {
+                                alignment: end;
+                                spacing: 8px;
+                                Button {
+                                    text: "Disc Checksum";
+                                    kind: "ghost";
+                                    icon: @image-url("icons/check.svg");
+                                    enabled: root.can-read-disc;
+                                    clicked => {
+                                        root.checksum-disc();
+                                    }
+                                }
+                                Button {
+                                    text: "Create Image";
+                                    kind: "primary";
+                                    icon: @image-url("icons/save.svg");
+                                    enabled: root.can-read-disc;
+                                    clicked => {
+                                        root.read-disc();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Banner {
+                        tone: "info";
+                        text: "Only unprotected data discs are read. Commercial DVDs and Blu-rays protected by CSS or AACS are detected and refused. Audio and multi-track CDs, and BIN/CUE images with audio, arrive with the CD milestones.";
+                    }
                 }
                 if root.page == 5: PlannedPage {
                     title: "Rip Audio CD";
@@ -738,7 +882,7 @@ export component AppWindow inherits Window {
                         alignment: center;
                         spacing: 2px;
                         Text {
-                            text: "Burn Data Disc";
+                            text: root.burn-title;
                             font-size: 20px;
                             font-weight: 700;
                             color: Theme.text;

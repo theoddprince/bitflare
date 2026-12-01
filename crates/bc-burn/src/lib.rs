@@ -2,6 +2,10 @@
 //!
 //! Supported targets: BD-R (SRM), BD-RE (formatted), DVD+R, DVD+R DL and DVD+RW.
 //! These take plain sequential WRITE(10) without a write-parameters mode page.
+//!
+//! [`read`] does the reverse: it reads a data disc into an image file.
+
+pub mod read;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::sync_channel;
@@ -13,7 +17,7 @@ use bc_scsi::cdb::{self, close_function};
 use bc_scsi::{DataDir, DriveTransport, STATUS_GOOD, ScsiError, Sense, sense};
 
 /// Sectors per WRITE/READ command: one 64 KiB Blu-ray ECC cluster.
-const BLOCKS_PER_CMD: usize = 32;
+pub(crate) const BLOCKS_PER_CMD: usize = 32;
 const CHUNK: usize = BLOCKS_PER_CMD * SECTOR as usize;
 const LONG_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
@@ -33,6 +37,10 @@ pub enum BurnError {
     VerifyMismatch(u64),
     #[error("verification read failed at sector {lba}: {source}")]
     VerifyRead { lba: u32, source: ScsiError },
+    #[error("read failed at sector {lba}: {source}")]
+    Read { lba: u32, source: ScsiError },
+    #[error("{0}")]
+    Protected(String),
     #[error("cancelled")]
     Cancelled,
 }
@@ -46,6 +54,7 @@ pub enum Phase {
     Flushing,
     Closing,
     Verifying,
+    Reading,
 }
 
 impl Phase {
@@ -56,6 +65,7 @@ impl Phase {
             Phase::Flushing => "Flushing drive cache",
             Phase::Closing => "Closing and finalizing disc",
             Phase::Verifying => "Verifying",
+            Phase::Reading => "Reading disc",
         }
     }
 }
@@ -151,7 +161,7 @@ fn is_busy(s: &Sense) -> bool {
 }
 
 /// Runs a command, retrying while the drive reports it is still busy with earlier work.
-fn run_patiently(
+pub(crate) fn run_patiently(
     t: &mut dyn DriveTransport,
     cdb: &[u8],
     dir: DataDir,

@@ -2,7 +2,7 @@
 //! 25-100 GB compilation never has to exist as a temporary file.
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 
 pub const SECTOR: u64 = 2048;
@@ -15,6 +15,15 @@ pub enum Chunk {
     File { path: PathBuf, len: u64 },
     /// Zero-filled sectors.
     Zero(u64),
+    /// The 2048-byte user data of raw sectors stored in a file, such as a MODE1/2352
+    /// BIN track: sector `i` is read from `offset + i * stride + skip`.
+    Raw {
+        path: PathBuf,
+        offset: u64,
+        stride: u64,
+        skip: u64,
+        sectors: u64,
+    },
 }
 
 impl Chunk {
@@ -23,6 +32,7 @@ impl Chunk {
             Chunk::Data(d) => d.len() as u64 / SECTOR,
             Chunk::File { len, .. } => len.div_ceil(SECTOR),
             Chunk::Zero(n) => *n,
+            Chunk::Raw { sectors, .. } => *sectors,
         }
     }
 }
@@ -124,6 +134,26 @@ impl Read for ImageReader<'_> {
                     }
                     out.fill(0);
                 }
+                Chunk::Raw {
+                    path,
+                    offset,
+                    stride,
+                    skip,
+                    ..
+                } => {
+                    if self.file.is_none() {
+                        self.file = Some(File::open(path)?);
+                    }
+                    let (sector, within) = (self.pos / SECTOR, self.pos % SECTOR);
+                    let take = ((SECTOR - within) as usize).min(want);
+                    let f = self.file.as_mut().unwrap();
+                    f.seek(SeekFrom::Start(offset + sector * stride + skip + within))?;
+                    f.read_exact(&mut out[..take]).map_err(|e| {
+                        io::Error::new(e.kind(), format!("{}: sector {sector} is missing or unreadable: {e}", path.display()))
+                    })?;
+                    self.pos += take as u64;
+                    return Ok(take);
+                }
             }
             self.pos += want as u64;
             return Ok(want);
@@ -154,6 +184,29 @@ mod tests {
         assert!(out[..2048].iter().all(|&b| b == 7));
         assert_eq!(&out[2048..2053], b"hello");
         assert!(out[2053..].iter().all(|&b| b == 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn raw_chunk_extracts_user_data() {
+        let dir = std::env::temp_dir().join(format!("bc-fs-raw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("t.bin");
+        let mut bin = Vec::new();
+        for i in 0..3u8 {
+            bin.extend([0xEEu8; 16]);
+            bin.extend([i + 1; 2048]);
+            bin.extend([0xEEu8; 288]);
+        }
+        std::fs::write(&f, &bin).unwrap();
+
+        let mut img = Image::default();
+        img.push(Chunk::Raw { path: f, offset: 2352, stride: 2352, skip: 16, sectors: 2 });
+        let mut out = Vec::new();
+        img.reader().read_to_end(&mut out).unwrap();
+        assert_eq!(out.len(), 2 * 2048);
+        assert!(out[..2048].iter().all(|&b| b == 2));
+        assert!(out[2048..].iter().all(|&b| b == 3));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

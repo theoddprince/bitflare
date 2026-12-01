@@ -12,6 +12,8 @@ pub struct Report {
     pub profile: Profile,
     /// Write speeds in kB/s supported for the inserted disc, fastest first.
     pub write_speeds: Vec<u32>,
+    /// Whether the inserted disc can be saved as an image: its size, or the reason it cannot.
+    pub read_source: Result<u64, String>,
 }
 
 pub fn one_x_kbs(profile: Profile) -> f64 {
@@ -112,6 +114,7 @@ pub fn gather(label: &str, path: &str) -> Result<Report, String> {
         has_disc: false,
         profile: current,
         write_speeds: Vec::new(),
+        read_source: Err("No disc inserted.".into()),
     };
 
     let state = d.media_state().map_err(|e| e.to_string())?;
@@ -123,6 +126,7 @@ pub fn gather(label: &str, path: &str) -> Result<Report, String> {
     };
     if let Some(msg) = not_ready {
         report.disc_rows.push(row("Status", msg.clone()));
+        report.read_source = Err(format!("{msg}."));
         report.summary = msg;
         return Ok(report);
     }
@@ -196,6 +200,10 @@ pub fn gather(label: &str, path: &str) -> Result<Report, String> {
             ]);
         }
     }
+
+    report.read_source = bc_burn::read::inspect_source(&mut d)
+        .map(|src| src.bytes())
+        .map_err(|e| e.to_string());
 
     report.summary = match (&di, report.free_bytes) {
         (Some(di), Some(free)) if di.status == DiscStatus::Empty => {
