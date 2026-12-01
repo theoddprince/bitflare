@@ -1,0 +1,52 @@
+<!--
+  Windows installer (WiX Toolset v4+). Built by .github/workflows/release.yml:
+
+    wix build packaging/windows/bitflare.wxs -arch x64 -d Version=1.2.3 -o Bitflare.msi
+
+  Paths are relative to the repository root. The UpgradeCode must never change: it is how
+  Windows recognises a newer Bitflare MSI as an upgrade of an installed one.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Bitflare"
+           Manufacturer="Bitflare"
+           Version="$(var.Version)"
+           UpgradeCode="24055C2F-710B-4F47-9CA8-3D82439D8189"
+           Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Bitflare is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="BitflareIcon" SourceFile="crates/bc-gui/ui/assets/bitflare.ico" />
+    <Property Id="ARPPRODUCTICON" Value="BitflareIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/theoddprince/bitflare" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Bitflare" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Component>
+        <File Source="target/release/bitflare.exe" KeyPath="yes">
+          <Shortcut Name="Bitflare"
+                    Description="Disc burning suite"
+                    Directory="ProgramMenuFolder"
+                    Advertise="yes"
+                    Icon="BitflareIcon"
+                    WorkingDirectory="INSTALLFOLDER" />
+        </File>
+      </Component>
+      <Component>
+        <File Source="target/release/bitflare-cli.exe" />
+      </Component>
+      <Component>
+        <File Source="LICENSE-MIT" Name="LICENSE-MIT.txt" />
+      </Component>
+      <Component>
+        <File Source="LICENSE-APACHE" Name="LICENSE-APACHE.txt" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="Bitflare">
+      <ComponentGroupRef Id="AppFiles" />
+    </Feature>
+  </Package>
+</Wix>

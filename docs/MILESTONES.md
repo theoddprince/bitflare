@@ -14,8 +14,8 @@ Status: ✅ done · 🚧 in progress · ⏳ not started
 | 4 | [Audio CD](#m4-audio-cd) | 0.5.0 | ✅ |
 | 5 | [Rip Audio CD](#m5-rip-audio-cd) | 0.6.0 | ✅ |
 | 6 | [Copy Disc](#m6-copy-disc) | 0.7.0 | ✅ |
-| 7 | [macOS drive support](#m7-macos-drive-support) | 0.8.0 | 🚧 |
-| 8 | [Installers and 1.0](#m8-installers-and-10) | 1.0.0 | ⏳ |
+| 7 | [macOS drive support](#m7-macos-drive-support) | 0.8.0 | ✅ (untested on a Mac) |
+| 8 | [Installers and 1.0](#m8-installers-and-10) | 0.9.0 | ✅ (1.0 after hardware testing) |
 
 ---
 
@@ -129,13 +129,35 @@ Untested on hardware.
 
 ## M7: macOS drive support
 
-- [ ] IOKit backend (`SCSITaskDeviceInterface`) for enumerate, open and execute, with exclusive access.
-- [ ] CI runs the drive engine tests on macOS against the mock transport (already in place) and builds the app.
+- [x] IOKit backend (`SCSITaskDeviceInterface`) for enumerate, open and execute, with exclusive
+      access; the disc is unmounted with `diskutil` when needed and mounted again on close.
+- [x] CI runs the drive engine tests on macOS against the mock transport and builds the app.
+
+Interface IDs and vtable layouts are copied from Apple's published `SCSITaskLib.h`. The code
+type-checks for `aarch64-apple-darwin` and `x86_64-apple-darwin`, but has never run on a Mac:
+the first test there should be `bitflare-cli drives` and `bitflare-cli info`. The disc-change
+poller is off on macOS, since each drive access unmounts the disc.
 
 ## M8: Installers and 1.0
 
-- [ ] Windows MSI (WiX or cargo-wix), signed if a certificate is available.
-- [ ] macOS `.dmg`, Linux AppImage and `.deb`.
-- [ ] Release workflow that builds and attaches all installers to a GitHub release on tag.
-- [ ] Settings persisted between runs (last drive, speed, verify/finalize).
-- [ ] README and screenshots updated; status changed from alpha.
+- [x] Windows MSI (WiX v5, `packaging/windows/bitflare.wxs`). Not code-signed: there is no certificate.
+- [x] macOS universal `.dmg` (ad-hoc signed, not notarized), Linux AppImage and `.deb`.
+- [x] Release workflow (`.github/workflows/release.yml`): on a `v*` tag matching the workspace
+      version, builds every installer and attaches them, with SHA-256 sums, to a draft release.
+- [x] Settings persisted between runs (last drive, file system, verify/finalize, audio and rip
+      options), as JSON in the per-user config folder.
+- [x] README updated; status changed from alpha to beta.
+
+Version 0.9.0 rather than 1.0.0: most write paths have only run against the simulated drive.
+The release workflow has not run yet (it needs a tag), so the installers are unbuilt so far.
+
+## Before 1.0: hardware test checklist
+
+- [ ] Burn an `.iso` to BD-R and DVD+R; read an unprotected data disc to `.iso` (M1).
+- [ ] Erase a CD-RW and DVD-RW; format a BD-RE and DVD+RW (M2).
+- [ ] Burn a CD-R and a DVD-R; add a second session to an open disc (M3).
+- [ ] Simulate, then burn, an audio CD; burn an audio BIN/CUE (M4).
+- [ ] Rip an audio CD with AccurateRip on; check the matches (M5).
+- [ ] Copy a data DVD and an audio CD with one drive (M6).
+- [ ] On a Mac: `bitflare-cli drives`, `info`, then a burn (M7).
+- [ ] Install each package from a release build (M8).

@@ -25,7 +25,7 @@
   <img alt="100% Rust" src="https://img.shields.io/badge/100%25-Rust-b7410e?style=flat-square&logo=rust">
   <img alt="Windows · Linux · macOS" src="https://img.shields.io/badge/Windows%20%C2%B7%20Linux%20%C2%B7%20macOS-native-ff6a1a?style=flat-square">
   <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-3a3a3a?style=flat-square">
-  <img alt="Status: early alpha" src="https://img.shields.io/badge/status-early%20alpha-d69e2e?style=flat-square">
+  <img alt="Status: beta" src="https://img.shields.io/badge/status-beta-d69e2e?style=flat-square">
   <a href="https://github.com/theoddprince/bitflare/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/theoddprince/bitflare/actions/workflows/ci.yml/badge.svg"></a>
 </p>
 
@@ -163,7 +163,7 @@
 
 ## Roadmap
 
-Bitflare is in early alpha. Every module in the sidebar works; what remains is platform support, installers and testing on more hardware.
+Bitflare is in beta (0.9). Every module works and has automated tests against a simulated drive; burning BD-R and reading discs are proven on real hardware, and the remaining write paths (CD, DVD-R, audio CD, erase, copy) and the macOS backend need testing on real drives and media before 1.0.
 
 | Module | Status |
 |---|---|
@@ -177,8 +177,8 @@ Bitflare is in early alpha. Every module in the sidebar works; what remains is p
 | Audio CD (WAV, FLAC, MP3, Ogg; audio BIN/CUE) | ✅ Available |
 | Rip Audio CD (secure mode, AccurateRip, FLAC) | ✅ Available |
 | Copy Disc (1:1 data discs, audio and mixed-mode CDs) | ✅ Available |
-| macOS drive support | ⏳ Next |
-| Installers (MSI, `.dmg`, AppImage, `.deb`) | ⏳ Planned |
+| macOS drive support (IOKit) | ✅ Available, untested on a Mac |
+| Installers (MSI, `.dmg`, AppImage, `.deb`), remembered settings | ✅ Available |
 
 The detailed plan, with a checklist per milestone, is in [docs/MILESTONES.md](docs/MILESTONES.md).
 
@@ -220,6 +220,20 @@ Drives can be given as `F:`, `F` or `\\.\F:` on Windows, and as `sr0` or `/dev/s
 
 ## Get started
 
+### Install
+
+Each [release](https://github.com/theoddprince/bitflare/releases) has installers:
+
+| OS | Download |
+|---|---|
+| **Windows 10/11** | `Bitflare-<version>-windows-x64.msi` |
+| **macOS 11+** (Apple Silicon and Intel) | `Bitflare-<version>-macos-universal.dmg`. The app is not notarized: the first time, right-click it and choose **Open**. |
+| **Linux** | `Bitflare-<version>-linux-amd64.deb`, or the portable `Bitflare-<version>-linux-x86_64.AppImage` |
+
+Bitflare remembers your last drive and choices (file system, verify, rip settings) between runs.
+
+### Build from source
+
 You need a stable Rust toolchain, 1.88 or newer, from [rustup.rs](https://rustup.rs).
 
 ```sh
@@ -233,7 +247,7 @@ cargo build --release
 |---|---|
 | **Windows 10/11** | Builds as-is with the MSVC toolchain. Burning normally works without administrator rights; if a drive refuses access, start Bitflare with **Run as administrator**. |
 | **Linux** | The drive engine (SG_IO on `/dev/sr*`) builds and is tested in CI. Add your user to the `cdrom` (or `optical`) group for drive access. The desktop app needs the usual Slint dependencies (`libfontconfig1-dev`, `libxkbcommon-dev`). |
-| **macOS** | The app builds, but the IOKit drive backend is not implemented yet, so no drives are listed. |
+| **macOS** | Drives are driven through IOKit (`SCSITaskDeviceInterface`). macOS only allows this with exclusive access, so Bitflare unmounts the inserted disc while it uses the drive and mounts it again afterwards; press refresh after changing discs. The macOS backend has not been tested on a Mac yet. |
 
 Tips for a good burn:
 
@@ -245,7 +259,7 @@ Tips for a good burn:
 
 ```text
 crates/bc-scsi    raw MMC/SCSI access: CDB builders, sense decoding, the DriveTransport trait,
-                  backends for Windows (SPTI) and Linux (SG_IO), and a mock transport for tests
+                  backends for Windows (SPTI), Linux (SG_IO) and macOS (IOKit), and a mock transport
 crates/bc-drive   typed drive queries: inquiry, media profiles, disc and track information,
                   TOC, capabilities, write speeds, copy-protection flags
 crates/bc-fs      the UDF 2.50 and ISO 9660 + Joliet builders, an ISO 9660 reader, cue sheets,

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Bitflare
+GenericName=Disc Burning Suite
+Comment=Burn, copy, rip and verify CDs, DVDs and Blu-ray discs
+Exec=bitflare %F
+Icon=bitflare
+Terminal=false
+Categories=AudioVideo;DiscBurning;Utility;
+Keywords=burn;cd;dvd;blu-ray;iso;rip;flac;
