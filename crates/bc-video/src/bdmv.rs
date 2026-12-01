@@ -16,6 +16,8 @@ pub enum Coding {
     H264 { format: u8, rate: u8, aspect: u8 },
     /// `format` 3 = stereo, `rate` 1 = 48 kHz.
     Lpcm { format: u8, rate: u8, lang: [u8; 3] },
+    /// Dolby Digital, passed through: `format` 3 = stereo, 6 = multichannel.
+    Ac3 { format: u8, rate: u8, lang: [u8; 3] },
     Pg { lang: [u8; 3] },
     Ig { lang: [u8; 3] },
 }
@@ -25,6 +27,7 @@ impl Coding {
         match self {
             Coding::H264 { .. } => 0x1B,
             Coding::Lpcm { .. } => 0x80,
+            Coding::Ac3 { .. } => 0x81,
             Coding::Pg { .. } => 0x90,
             Coding::Ig { .. } => 0x91,
         }
@@ -96,7 +99,7 @@ fn clip_stream_attr(w: &mut BitWriter, c: &Coding) {
             w.put(1, 0); // oc_flag
             w.zeros(17);
         }
-        Coding::Lpcm { format, rate, lang } => {
+        Coding::Lpcm { format, rate, lang } | Coding::Ac3 { format, rate, lang } => {
             w.put(4, *format as u64);
             w.put(4, *rate as u64);
             w.bytes(lang);
@@ -265,7 +268,7 @@ fn playlist_stream_attr(w: &mut BitWriter, c: &Coding) {
             w.put(4, *rate as u64);
             w.bytes(&[0, 0, 0]);
         }
-        Coding::Lpcm { format, rate, lang } => {
+        Coding::Lpcm { format, rate, lang } | Coding::Ac3 { format, rate, lang } => {
             w.put(4, *format as u64);
             w.put(4, *rate as u64);
             w.bytes(lang);
@@ -280,7 +283,7 @@ fn playlist_stream_attr(w: &mut BitWriter, c: &Coding) {
 fn stn(w: &mut BitWriter, streams: &[Stream]) {
     let by = |f: fn(&Coding) -> bool| streams.iter().filter(|s| f(&s.coding)).collect::<Vec<_>>();
     let video = by(|c| matches!(c, Coding::H264 { .. }));
-    let audio = by(|c| matches!(c, Coding::Lpcm { .. }));
+    let audio = by(|c| matches!(c, Coding::Lpcm { .. } | Coding::Ac3 { .. }));
     let pg = by(|c| matches!(c, Coding::Pg { .. }));
     let ig = by(|c| matches!(c, Coding::Ig { .. }));
     let at = w.len();

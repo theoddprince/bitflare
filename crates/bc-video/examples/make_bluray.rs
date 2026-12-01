@@ -15,6 +15,14 @@ fn main() {
         // MENU=0 leaves the menu out.
         menu: std::env::var("MENU").map(|v| v != "0").unwrap_or(true),
         title: std::env::var("TITLE").unwrap_or_default(),
+        // FFmpeg for files that need converting (found in BITFLARE_FFMPEG, the tools folder or PATH).
+        ffmpeg: bc_video::ffmpeg::find().map(|path| {
+            let encoder = bc_video::ffmpeg::detect_encoder(&path);
+            println!("FFmpeg {} with {}", path.display(), encoder.label());
+            bc_video::ffmpeg::Ffmpeg { path, encoder }
+        }),
+        // DISC=50 sizes re-encoded video for a BD-50.
+        capacity: Some(if std::env::var("DISC").as_deref() == Ok("50") { 50_050_629_632 } else { 25_025_314_816 }),
     };
     let r = bc_video::author::author(&eps, &out, &opts, &std::sync::atomic::AtomicBool::new(false), &mut |p| match p {
         bc_video::author::Progress::Fraction { .. } => {}

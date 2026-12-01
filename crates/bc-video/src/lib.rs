@@ -3,6 +3,7 @@
 pub mod author;
 pub mod bdmv;
 pub mod bits;
+pub mod ffmpeg;
 pub mod h264;
 pub mod ig;
 pub mod lpcm;

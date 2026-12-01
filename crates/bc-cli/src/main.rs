@@ -194,6 +194,9 @@ enum Cmd {
         burn: Option<String>,
         #[arg(long)]
         speed: Option<f64>,
+        /// Disc size in GB (25 or 50); re-encoded video is sized to fill it
+        #[arg(long, default_value_t = 25)]
+        disc: u32,
     },
     /// Show the length and tags of audio files, decoding each once to check it
     AudioInfo {
@@ -239,7 +242,8 @@ fn main() -> Result<()> {
             no_menu,
             burn,
             speed,
-        } => make_bluray(&files, &out, &title, &subs, !no_menu, burn.as_deref(), speed),
+            disc,
+        } => make_bluray(&files, &out, &title, &subs, !no_menu, burn.as_deref(), speed, disc),
         Cmd::Copy {
             from,
             to,
@@ -532,33 +536,50 @@ Copy finished.");
     Ok(())
 }
 
-fn make_bluray(files: &[PathBuf], out: &Path, title: &str, subs: &str, menu: bool, burn: Option<&str>, speed: Option<f64>) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn make_bluray(files: &[PathBuf], out: &Path, title: &str, subs: &str, menu: bool, burn: Option<&str>, speed: Option<f64>, disc: u32) -> Result<()> {
     use bc_video::author::{self, AuthorOptions, Progress};
+    use bc_video::ffmpeg;
     let mut files = files.to_vec();
     files.sort();
-    let mut total = 0u64;
+    let languages: Option<Vec<String>> = match subs {
+        "all" => None,
+        "none" => Some(Vec::new()),
+        list => Some(list.split(',').map(|s| s.trim().to_string()).collect()),
+    };
+    let capacity = if disc >= 50 { 50_050_629_632 } else { 25_025_314_816 };
+    let mut infos = Vec::new();
     for f in &files {
         let i = author::analyze(f)?;
         if let Some(p) = &i.problem {
             bail!("{}: {p}", f.display());
         }
-        let langs = match subs {
-            "all" => i.subtitles.len(),
-            "none" => 0,
-            list => i.subtitles.iter().filter(|(c, _)| list.split(',').any(|l| l.trim() == c)).count(),
-        };
-        total += i.estimated_bytes(langs);
+        if let Some(r) = &i.reencode_reason {
+            println!("{}: {r}, will be re-encoded to H.264", f.display());
+        }
+        infos.push(i);
     }
+    let count = |i: &author::EpisodeInfo| author::selected_subtitles(i, languages.as_deref());
+    let kbps = author::plan_kbps(&infos, &count, capacity, 0);
+    let total: u64 = infos.iter().map(|i| i.estimated_bytes(count(i), kbps.unwrap_or(0))).sum();
     println!("{} files, about {:.1} GB on disc", files.len(), total as f64 / 1e9);
-    let opts = AuthorOptions {
-        subtitle_languages: match subs {
-            "all" => None,
-            "none" => Some(Vec::new()),
-            list => Some(list.split(',').map(|s| s.trim().to_string()).collect()),
-        },
-        menu,
-        title: title.to_string(),
+    let ff = if infos.iter().any(|i| !i.plan.is_native()) {
+        let path = match ffmpeg::find() {
+            Some(p) => p,
+            None if ffmpeg::can_download() => {
+                println!("Downloading FFmpeg (needed to convert these files)...");
+                ffmpeg::download(&AtomicBool::new(false), &mut |d, t| eprint!("{CR}  {:.0} of {:.0} MB", d as f64 / 1e6, t as f64 / 1e6))
+                    .map_err(|e| anyhow::anyhow!(e))?
+            }
+            None => bail!("these files need converting, which needs FFmpeg; install it and put it on PATH (or set BITFLARE_FFMPEG)"),
+        };
+        let encoder = ffmpeg::detect_encoder(&path);
+        println!("FFmpeg: {} ({})", path.display(), encoder.label());
+        Some(ffmpeg::Ffmpeg { path, encoder })
+    } else {
+        None
     };
+    let opts = AuthorOptions { subtitle_languages: languages, menu, title: title.to_string(), ffmpeg: ff, capacity: Some(capacity) };
     let cancel = AtomicBool::new(false);
     author::author(&files, out, &opts, &cancel, &mut |p| match p {
         Progress::Phase(s) => eprintln!("

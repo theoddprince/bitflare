@@ -30,11 +30,15 @@ const ALIGNED_UNIT: u64 = 32;
 pub struct EsInfo {
     pub pid: u16,
     pub stream_type: u8,
+    /// ISO 639-2 language, written as a PMT language descriptor so that players reading
+    /// the .m2ts on its own (without the playlist) can still name the track.
+    pub lang: Option<[u8; 3]>,
 }
 
 pub mod stream_type {
     pub const H264: u8 = 0x1B;
     pub const LPCM: u8 = 0x80;
+    pub const AC3: u8 = 0x81;
     pub const PG: u8 = 0x90;
     pub const IG: u8 = 0x91;
 }
@@ -151,20 +155,34 @@ impl<W: Write> M2tsWriter<W> {
         s.extend([0xF0 | (program_info.len() >> 8) as u8, program_info.len() as u8]);
         s.extend(program_info);
         for e in &self.streams {
-            s.extend([e.stream_type, 0xE0 | (e.pid >> 8) as u8, e.pid as u8, 0xF0, 0x00]);
+            s.extend([e.stream_type, 0xE0 | (e.pid >> 8) as u8, e.pid as u8]);
+            match e.lang {
+                Some(l) => s.extend([0xF0, 6, 0x0A, 4, l[0], l[1], l[2], 0]),
+                None => s.extend([0xF0, 0x00]),
+            }
         }
         finish_section(s)
     }
 
+    /// Writes a PSI section, continued over as many packets as it needs.
     fn section(&mut self, pid: u16, section: &[u8]) -> io::Result<()> {
-        let mut p = [0xFFu8; TS];
-        p[0] = 0x47;
-        p[1] = 0x40 | (pid >> 8) as u8;
-        p[2] = pid as u8;
-        p[3] = 0x10 | self.next_cc(pid);
-        p[4] = 0; // pointer_field
-        p[5..5 + section.len()].copy_from_slice(section);
-        self.emit(&p)
+        let mut rest = section;
+        let mut first = true;
+        while first || !rest.is_empty() {
+            let mut p = [0xFFu8; TS];
+            p[0] = 0x47;
+            p[1] = (if first { 0x40 } else { 0 }) | (pid >> 8) as u8;
+            p[2] = pid as u8;
+            p[3] = 0x10 | self.next_cc(pid);
+            let at = if first { 5 } else { 4 };
+            p[4] = 0; // pointer_field (overwritten by data in continuation packets)
+            let n = rest.len().min(TS - at);
+            p[at..at + n].copy_from_slice(&rest[..n]);
+            rest = &rest[n..];
+            first = false;
+            self.emit(&p)?;
+        }
+        Ok(())
     }
 
     /// Writes one PES packet. `arrival` is the earliest 27 MHz time it should start to
@@ -269,7 +287,7 @@ mod tests {
     use super::*;
 
     fn streams() -> Vec<EsInfo> {
-        vec![EsInfo { pid: VIDEO_PID, stream_type: stream_type::H264 }, EsInfo { pid: AUDIO_PID, stream_type: stream_type::LPCM }]
+        vec![EsInfo { pid: VIDEO_PID, stream_type: stream_type::H264, lang: None }, EsInfo { pid: AUDIO_PID, stream_type: stream_type::LPCM, lang: Some(*b"kor") }]
     }
 
     #[test]
@@ -318,5 +336,29 @@ mod tests {
         let (body, crc) = pmt.split_at(pmt.len() - 4);
         assert_eq!(crc32_mpeg(body).to_be_bytes(), crc);
         assert_eq!(crc32_mpeg(&pmt), 0, "CRC over the whole section including the CRC is zero");
+    }
+
+    #[test]
+    fn big_pmt_carries_languages_over_several_packets() {
+        let mut es = streams();
+        for k in 0..14u16 {
+            es.push(EsInfo { pid: PG_PID + k, stream_type: stream_type::PG, lang: Some(*b"eng") });
+        }
+        let mut w = M2tsWriter::new(Vec::new(), es, 0, 48_000_000);
+        let pmt = w.pmt();
+        assert!(pmt.len() > TS - 5, "needs more than one packet");
+        assert_eq!(pmt.windows(6).filter(|d| *d == [0x0A, 4, b'e', b'n', b'g', 0]).count(), 14);
+        assert_eq!(pmt.windows(6).filter(|d| *d == [0x0A, 4, b'k', b'o', b'r', 0]).count(), 1);
+        assert_eq!(crc32_mpeg(&pmt), 0);
+        w.section(PMT_PID, &pmt).unwrap();
+        let out = std::mem::take(&mut w.out);
+        let packets: Vec<&[u8]> = out.chunks(192).map(|c| &c[4..]).collect();
+        assert_eq!(packets.len(), 2);
+        assert_eq!((packets[0][1] & 0x40, packets[1][1] & 0x40), (0x40, 0), "start indicator only on the first");
+        assert_eq!((packets[0][3] + 1) & 0x0F, packets[1][3] & 0x0F, "continuity counter");
+        let mut joined = packets[0][5..].to_vec();
+        joined.extend_from_slice(&packets[1][4..]);
+        assert_eq!(&joined[..pmt.len()], &pmt[..]);
+        assert!(joined[pmt.len()..].iter().all(|&b| b == 0xFF), "stuffing");
     }
 }

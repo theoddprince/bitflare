@@ -8,6 +8,7 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::ffmpeg::{self, Action, Plan};
 use crate::bdmv::{self, Coding, Command, IndexEntry, Mark, MovieObject, PlayItem, Stream};
 use crate::h264::{self, AvcConfig};
 use crate::lpcm::{self, AacDecoder, LpcmPacker};
@@ -64,6 +65,10 @@ pub struct AuthorOptions {
     pub menu: bool,
     /// Title on the menu; taken from the first file's title when empty.
     pub title: String,
+    /// FFmpeg, for episodes that need converting (HEVC video, DTS audio, ASS subtitles…).
+    pub ffmpeg: Option<ffmpeg::Ffmpeg>,
+    /// Disc capacity in bytes; re-encoded video is sized to fill it.
+    pub capacity: Option<u64>,
 }
 
 /// A readable series title from an MKV title or file name: "A Bona Fide Killer 2026 S01E01"
@@ -210,38 +215,77 @@ struct ClipFiles {
     streams: Vec<Stream>,
 }
 
-/// Muxes one episode into `stream_path` and writes its clip info.
+/// One audio track of a clip: AAC is decoded to LPCM, AC3 goes through as it is.
+struct AudioOut {
+    track: u64,
+    pid: u16,
+    lpcm: Option<(AacDecoder, LpcmPacker, Option<u64>)>,
+}
+
+fn is_aac(t: &Track) -> bool {
+    t.codec_id == "A_AAC" || t.codec_id.starts_with("A_AAC/")
+}
+
+/// Splits a Matroska PGS block (one display set) into its segments.
+fn pgs_segments(data: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 3 <= data.len() {
+        let len = u16::from_be_bytes([data[i + 1], data[i + 2]]) as usize;
+        let end = (i + 3 + len).min(data.len());
+        out.push(data[i..end].to_vec());
+        i = end;
+    }
+    out
+}
+
+enum SubSource {
+    Text(Vec<Cue>),
+    Pgs(Vec<(i64, Vec<u8>)>),
+}
+
+/// Muxes one episode into `stream_path` and writes its clip info. The file must already be in
+/// a form Blu-ray takes: H.264 video, AAC (48 kHz stereo) or AC3 audio, text or PGS subtitles.
+#[allow(clippy::too_many_arguments)]
 fn author_clip(
     src: &Path,
+    fps_hint: Option<f64>,
     stream_path: &Path,
     clpi_path: &Path,
     opts: &AuthorOptions,
     cancel: &AtomicBool,
-    progress: &mut dyn FnMut(u64),
+    progress: &mut dyn FnMut(u64, u64),
     log: &mut dyn FnMut(String),
 ) -> Result<(ClipFiles, ClipResult)> {
-    // Pass 1: video timing (frame grid and reorder delay).
+    // Pass 1: video timing (frame grid and reorder delay) and subtitles.
     let mut m = MkvReader::open(src)?;
     let video = m.tracks.iter().find(|t| t.kind == TrackKind::Video).cloned().ok_or_else(|| AuthorError::Unsupported("no video track".into()))?;
     if video.codec_id != "V_MPEG4/ISO/AVC" {
         return Err(AuthorError::Unsupported(format!("video codec {} (only H.264 can go on a Blu-ray without re-encoding)", video.codec_id)));
     }
-    let audio = m.tracks.iter().find(|t| t.kind == TrackKind::Audio).cloned().ok_or_else(|| AuthorError::Unsupported("no audio track".into()))?;
-    if audio.codec_id != "A_AAC" && !audio.codec_id.starts_with("A_AAC/") {
-        return Err(AuthorError::Unsupported(format!("audio codec {} (only AAC is converted so far)", audio.codec_id)));
+    let audios: Vec<Track> = m.tracks.iter().filter(|t| t.kind == TrackKind::Audio).cloned().collect();
+    if audios.is_empty() {
+        return Err(AuthorError::Unsupported("no audio track".into()));
     }
-    let fps = video.fps().ok_or_else(|| AuthorError::Unsupported("the video track does not state its frame rate".into()))?;
+    for a in &audios {
+        let native = (is_aac(a) && a.channels <= 2 || a.codec_id == "A_AC3") && a.sample_rate as u32 == lpcm::SAMPLE_RATE;
+        if !native {
+            return Err(AuthorError::Unsupported(format!("audio track {} is {} and needs converting first", a.number, a.codec_id)));
+        }
+    }
+    let fps = video.fps().or(fps_hint).ok_or_else(|| AuthorError::Unsupported("the video track does not state its frame rate".into()))?;
     let dur_ns = 1e9 / fps;
     let wanted = |t: &Track| {
         t.kind == TrackKind::Subtitle
-            && t.codec_id == "S_TEXT/UTF8"
+            && (t.codec_id == "S_TEXT/UTF8" || t.codec_id == "S_HDMV/PGS")
             && opts.subtitle_languages.as_ref().is_none_or(|l| l.iter().any(|x| x == &t.language))
     };
     let sub_tracks: Vec<Track> = m.tracks.iter().filter(|t| wanted(t)).cloned().collect();
-    for t in m.tracks.iter().filter(|t| t.kind == TrackKind::Subtitle && t.codec_id != "S_TEXT/UTF8") {
-        log(format!("note: subtitle track {} ({}) uses {}, which cannot be converted yet; skipped", t.number, t.language, t.codec_id));
+    for t in m.tracks.iter().filter(|t| t.kind == TrackKind::Subtitle && t.codec_id != "S_TEXT/UTF8" && t.codec_id != "S_HDMV/PGS") {
+        log(format!("note: subtitle track {} ({}) uses {}, which cannot go on a Blu-ray; skipped", t.number, t.language, t.codec_id));
     }
-    let mut cues: Vec<Vec<Cue>> = vec![Vec::new(); sub_tracks.len()];
+    let mut subs: Vec<SubSource> =
+        sub_tracks.iter().map(|t| if t.codec_id == "S_HDMV/PGS" { SubSource::Pgs(Vec::new()) } else { SubSource::Text(Vec::new()) }).collect();
     let mut indices = Vec::new();
     while let Some(f) = m.next_frame()? {
         if cancel.load(Ordering::Relaxed) {
@@ -250,12 +294,20 @@ fn author_clip(
         if f.track == video.number {
             indices.push((f.time_ns as f64 / dur_ns).round() as i64);
         } else if let Some(k) = sub_tracks.iter().position(|t| t.number == f.track) {
-            let end = f.time_ns + f.duration_ns.unwrap_or(2_000_000_000) as i64;
-            cues[k].push(Cue { start_ns: f.time_ns, end_ns: end, text: String::from_utf8_lossy(&f.data).into_owned() });
+            match &mut subs[k] {
+                SubSource::Text(cues) => {
+                    let end = f.time_ns + f.duration_ns.unwrap_or(2_000_000_000) as i64;
+                    cues.push(Cue { start_ns: f.time_ns, end_ns: end, text: String::from_utf8_lossy(&f.data).into_owned() });
+                }
+                SubSource::Pgs(sets) => sets.push((f.time_ns, f.data)),
+            }
         }
     }
-    for c in &mut cues {
-        c.sort_by_key(|c| c.start_ns);
+    for s in &mut subs {
+        match s {
+            SubSource::Text(c) => c.sort_by_key(|c| c.start_ns),
+            SubSource::Pgs(p) => p.sort_by_key(|p| p.0),
+        }
     }
     if indices.is_empty() {
         return Err(AuthorError::Unsupported("the video track has no frames".into()));
@@ -266,6 +318,7 @@ fn author_clip(
     let delay = indices.iter().enumerate().map(|(i, &p)| (i as i64 + min_index) - p).max().unwrap_or(0).max(0);
     let base = BASE_PTS as i64 + frame_ticks(delay, fps) - frame_ticks(min_index, fps);
     let pts_of = |index: i64| (base + frame_ticks(index, fps)) as u64;
+    let to_pts = |ns: i64| (base + (ns as f64 * 90_000.0 / 1e9).round() as i64).max(0) as u64;
 
     // Pass 2: mux.
     let cfg = AvcConfig::parse(&video.codec_private)?;
@@ -277,39 +330,56 @@ fn author_clip(
             log(format!("note: {} reference frames (Blu-ray allows 4 at 1080p); some players may refuse it", sps.max_ref_frames));
         }
     }
-    let mut decoder = AacDecoder::new(&audio.codec_private, audio.sample_rate as u32)?;
     let video_coding = video_coding(&video, fps)?;
     let rate = match video_coding {
         Coding::H264 { rate, .. } => rate,
         _ => 2,
     };
-    let mut streams = vec![
-        Stream { pid: ts::VIDEO_PID, coding: video_coding },
-        Stream {
-            pid: ts::AUDIO_PID,
-            coding: Coding::Lpcm { format: 3, rate: 1, lang: bdmv::lang(&audio.language) },
-        },
-    ];
-    let mut es = vec![
-        EsInfo { pid: ts::VIDEO_PID, stream_type: stream_type::H264 },
-        EsInfo { pid: ts::AUDIO_PID, stream_type: stream_type::LPCM },
-    ];
-    let mut pg_tracks = Vec::new();
-    for (k, (t, c)) in sub_tracks.iter().zip(cues).enumerate() {
+    let mut streams = vec![Stream { pid: ts::VIDEO_PID, coding: video_coding }];
+    let mut es = vec![EsInfo { pid: ts::VIDEO_PID, stream_type: stream_type::H264, lang: None }];
+    let mut audio_out = Vec::new();
+    for (k, a) in audios.iter().enumerate() {
+        let pid = ts::AUDIO_PID + k as u16;
+        let lang = bdmv::lang(&a.language);
+        if a.codec_id == "A_AC3" {
+            streams.push(Stream { pid, coding: Coding::Ac3 { format: if a.channels > 2 { 6 } else { 3 }, rate: 1, lang } });
+            es.push(EsInfo { pid, stream_type: stream_type::AC3, lang: Some(lang) });
+            audio_out.push(AudioOut { track: a.number, pid, lpcm: None });
+        } else {
+            streams.push(Stream { pid, coding: Coding::Lpcm { format: 3, rate: 1, lang } });
+            es.push(EsInfo { pid, stream_type: stream_type::LPCM, lang: Some(lang) });
+            let decoder = AacDecoder::new(&a.codec_private, a.sample_rate as u32)?;
+            audio_out.push(AudioOut { track: a.number, pid, lpcm: Some((decoder, LpcmPacker::default(), None)) });
+        }
+    }
+    let mut text_tracks = Vec::new();
+    let mut sub_events = Vec::new();
+    let mut pgs_bytes = 0u64;
+    for (k, (t, s)) in sub_tracks.iter().zip(subs).enumerate() {
         let pid = ts::PG_PID + k as u16;
         streams.push(Stream { pid, coding: Coding::Pg { lang: bdmv::lang(&t.language) } });
-        es.push(EsInfo { pid, stream_type: stream_type::PG });
-        pg_tracks.push((pid, c));
+        es.push(EsInfo { pid, stream_type: stream_type::PG, lang: Some(bdmv::lang(&t.language)) });
+        match s {
+            SubSource::Text(cues) => text_tracks.push((pid, cues)),
+            SubSource::Pgs(sets) => {
+                for (time, data) in sets {
+                    pgs_bytes += data.len() as u64;
+                    sub_events.push(SubEvent { pts: to_pts(time), pid, segments: pgs_segments(&data) });
+                }
+            }
+        }
     }
-    let (sub_events, sub_bytes) = render_subtitles(&pg_tracks, base, rate, cancel)?;
-    if !pg_tracks.is_empty() {
+    let (rendered, sub_bytes) = render_subtitles(&text_tracks, base, rate, cancel)?;
+    if !sub_tracks.is_empty() {
         log(format!(
-            "{} subtitle languages, {} subtitle events, {:.1} MB of PGS graphics",
-            pg_tracks.len(),
-            sub_events.len(),
-            sub_bytes as f64 / 1e6
+            "{} subtitle tracks, {} subtitle events, {:.1} MB of PGS graphics",
+            sub_tracks.len(),
+            rendered.len() + sub_events.len(),
+            (sub_bytes + pgs_bytes) as f64 / 1e6
         ));
     }
+    sub_events.extend(rendered);
+    sub_events.sort_by_key(|e| e.pts);
     let mut sub_events = sub_events.into_iter().peekable();
     let first_dts = pts_of(min_index - delay);
     let start_ats = (first_dts * ts::SYSTEM_PER_PTS).saturating_sub(VIDEO_LEAD);
@@ -319,14 +389,22 @@ fn author_clip(
     let mut seq = 0u64;
     let mut newest = 0u64;
     let mut frame_no = 0i64;
-    let mut packer = LpcmPacker::default();
-    let mut audio_start: Option<u64> = None;
     let mut samples = Vec::new();
     let mut frames = 0u64;
     let mut last_progress = 0u64;
 
     let write = |w: &mut M2tsWriter<BufWriter<File>>, q: Queued| -> std::io::Result<()> {
         w.write_pes(q.pid, q.stream_id, q.pts, q.dts, &q.data, q.arrival, q.intra).map(|_| ())
+    };
+    let audio_packet = |pid: u16, pts: u64, seq: u64, data: Vec<u8>| Queued {
+        arrival: (pts * ts::SYSTEM_PER_PTS).saturating_sub(AUDIO_LEAD),
+        seq,
+        pid,
+        stream_id: 0xBD,
+        pts,
+        dts: None,
+        intra: false,
+        data,
     };
     while let Some(f) = m.next_frame()? {
         if cancel.load(Ordering::Relaxed) {
@@ -343,18 +421,27 @@ fn author_clip(
             newest = newest.max(arrival);
             heap.push(Reverse(Queued { arrival, seq, pid: ts::VIDEO_PID, stream_id: 0xE0, pts, dts: Some(dts), intra: au.intra, data: au.data }));
             seq += 1;
-        } else if f.track == audio.number {
-            let start = *audio_start.get_or_insert_with(|| (base + (f.time_ns as f64 * 90_000.0 / 1e9).round() as i64).max(0) as u64);
-            samples.clear();
-            decoder.decode(&f.data, &mut samples)?;
-            packer.push(&samples);
-            while let Some(frame) = packer.next_frame() {
-                let k = packer.emitted / lpcm::FRAME_SAMPLES as u64 - 1;
-                let pts = start + k * lpcm::FRAME_TICKS;
-                let arrival = (pts * ts::SYSTEM_PER_PTS).saturating_sub(AUDIO_LEAD);
-                newest = newest.max(arrival);
-                heap.push(Reverse(Queued { arrival, seq, pid: ts::AUDIO_PID, stream_id: 0xBD, pts, dts: None, intra: false, data: frame }));
-                seq += 1;
+        } else if let Some(a) = audio_out.iter_mut().find(|a| a.track == f.track) {
+            match &mut a.lpcm {
+                None => {
+                    let q = audio_packet(a.pid, to_pts(f.time_ns), seq, f.data);
+                    newest = newest.max(q.arrival);
+                    heap.push(Reverse(q));
+                    seq += 1;
+                }
+                Some((decoder, packer, audio_start)) => {
+                    let start = *audio_start.get_or_insert_with(|| to_pts(f.time_ns));
+                    samples.clear();
+                    decoder.decode(&f.data, &mut samples)?;
+                    packer.push(&samples);
+                    while let Some(frame) = packer.next_frame() {
+                        let k = packer.emitted / lpcm::FRAME_SAMPLES as u64 - 1;
+                        let q = audio_packet(a.pid, start + k * lpcm::FRAME_TICKS, seq, frame);
+                        newest = newest.max(q.arrival);
+                        heap.push(Reverse(q));
+                        seq += 1;
+                    }
+                }
             }
         }
         // Subtitle display sets join the queue once the reader has caught up with them.
@@ -373,13 +460,17 @@ fn author_clip(
         let pos = m.position();
         if pos >= last_progress + (8 << 20) {
             last_progress = pos;
-            progress(pos);
+            progress(pos, m.file_len());
         }
     }
-    if let (Some(frame), Some(start)) = (packer.flush(), audio_start) {
-        let k = packer.emitted / lpcm::FRAME_SAMPLES as u64 - 1;
-        let pts = start + k * lpcm::FRAME_TICKS;
-        heap.push(Reverse(Queued { arrival: (pts * ts::SYSTEM_PER_PTS).saturating_sub(AUDIO_LEAD), seq, pid: ts::AUDIO_PID, stream_id: 0xBD, pts, dts: None, intra: false, data: frame }));
+    for a in &mut audio_out {
+        if let Some((_, packer, Some(start))) = &mut a.lpcm
+            && let Some(frame) = packer.flush()
+        {
+            let k = packer.emitted / lpcm::FRAME_SAMPLES as u64 - 1;
+            heap.push(Reverse(audio_packet(a.pid, *start + k * lpcm::FRAME_TICKS, seq, frame)));
+            seq += 1;
+        }
     }
     for e in sub_events {
         let arrival = (e.pts * ts::SYSTEM_PER_PTS).saturating_sub(SUBTITLE_LEAD);
@@ -398,7 +489,7 @@ fn author_clip(
         w.finish()?;
         p.next_multiple_of(32)
     };
-    progress(m.file_len());
+    progress(m.file_len(), m.file_len());
 
     let start = (pts_of(min_index) / 2) as u32;
     let end = (pts_of(max_index + 1) / 2) as u32;
@@ -421,35 +512,116 @@ fn author_clip(
     ))
 }
 
-/// Builds `out/BDMV` (and `out/CERTIFICATE`) from the episodes, in order.
+/// Subtitle tracks of an episode that the options keep.
+pub fn selected_subtitles(info: &EpisodeInfo, languages: Option<&[String]>) -> usize {
+    info.subtitles.iter().filter(|(c, _)| languages.is_none_or(|l| l.contains(c))).count()
+}
+
+/// Transport stream overhead on re-encoded video.
+const VIDEO_OVERHEAD: f64 = 1.06;
+
+/// Video bitrate (kbit/s) that fills `capacity` with these episodes, or `None` when none is
+/// re-encoded. `subs` gives the number of subtitle tracks kept per episode; `written` bytes are
+/// already used. May be below [`ffmpeg::MIN_KBPS`]; callers decide what to do then.
+pub fn plan_kbps(infos: &[EpisodeInfo], subs: &dyn Fn(&EpisodeInfo) -> usize, capacity: u64, written: u64) -> Option<u32> {
+    let seconds: f64 = infos.iter().filter(|i| i.plan.reencodes_video()).map(|i| i.seconds).sum();
+    if seconds <= 0.0 {
+        return None;
+    }
+    // With a bitrate of 0, a re-encoded episode estimates to its audio and subtitles only.
+    let fixed: f64 = infos.iter().map(|i| i.estimated_bytes(subs(i), 0) as f64).sum();
+    let room = capacity as f64 * 0.97 - written as f64 - fixed - 4e6;
+    let kbps = room.max(0.0) * 8.0 / 1000.0 / VIDEO_OVERHEAD / seconds;
+    Some((kbps as u32).min(ffmpeg::MAX_KBPS))
+}
+
+/// Builds `out/BDMV` (and `out/CERTIFICATE`) from the episodes, in order. Episodes that are not
+/// Blu-ray-ready (HEVC video, DTS audio, ASS subtitles…) are prepared with `opts.ffmpeg` first.
 pub fn author(episodes: &[PathBuf], out: &Path, opts: &AuthorOptions, cancel: &AtomicBool, on: &mut dyn FnMut(Progress)) -> Result<Vec<ClipResult>> {
     if episodes.is_empty() || episodes.len() > 999 {
         return Err(AuthorError::Unsupported(format!("{} episodes; 1 to 999 are possible", episodes.len())));
+    }
+    let infos = episodes.iter().map(|p| analyze(p)).collect::<Result<Vec<_>>>()?;
+    if let Some(i) = infos.iter().find(|i| i.problem.is_some()) {
+        return Err(AuthorError::Unsupported(format!("{}: {}", i.path.display(), i.problem.as_deref().unwrap_or_default())));
+    }
+    let ff = match (&opts.ffmpeg, infos.iter().any(|i| !i.plan.is_native())) {
+        (Some(f), true) => Some(f),
+        (None, true) => return Err(AuthorError::Unsupported("some episodes need converting, which needs FFmpeg".into())),
+        _ => None,
+    };
+    let subs = |i: &EpisodeInfo| selected_subtitles(i, opts.subtitle_languages.as_deref());
+    let capacity = opts.capacity.unwrap_or(u64::MAX / 4);
+    if let Some(kbps) = plan_kbps(&infos, &subs, capacity, 0) {
+        if kbps < ffmpeg::MIN_KBPS {
+            return Err(AuthorError::Unsupported(format!(
+                "too much video for one disc: it would be re-encoded at only {:.1} Mbit/s; use fewer episodes per disc or a bigger disc",
+                kbps as f64 / 1000.0
+            )));
+        }
+        if let Some(f) = ff {
+            on(Progress::Log(format!("Video will be re-encoded to H.264 at about {:.1} Mbit/s with {}", kbps as f64 / 1000.0, f.encoder.label())));
+        }
     }
     let bdmv_dir = out.join("BDMV");
     for d in ["PLAYLIST", "CLIPINF", "STREAM", "AUXDATA", "BDJO", "JAR", "META", "BACKUP/PLAYLIST", "BACKUP/CLIPINF", "BACKUP/BDJO", "BACKUP/JAR"] {
         fs::create_dir_all(bdmv_dir.join(d))?;
     }
     fs::create_dir_all(out.join("CERTIFICATE/BACKUP"))?;
-    let total: u64 = episodes.iter().map(|p| fs::metadata(p).map(|m| m.len()).unwrap_or(0)).sum();
+    // Progress counts milliseconds of programme; re-encoding weighs four times as much as muxing.
+    let weight = |i: &EpisodeInfo| if i.plan.reencodes_video() { 5.0 } else if i.plan.is_native() { 1.0 } else { 2.0 };
+    let total: u64 = infos.iter().map(|i| (i.seconds * 1000.0 * weight(i)) as u64).sum::<u64>().max(1);
     let mut done_before = 0u64;
-    let mut results = Vec::new();
-    for (i, src) in episodes.iter().enumerate() {
+    let mut results: Vec<ClipResult> = Vec::new();
+    let temp = out.join("prepare.mkv");
+    for (i, (src, info)) in episodes.iter().zip(&infos).enumerate() {
         let name = format!("{:05}", i + 1);
         let file = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        on(Progress::Phase(format!("Episode {} of {}", i + 1, episodes.len())));
+        let ms = info.seconds * 1000.0;
         on(Progress::Log(format!("{name}: {file}")));
+        let mut mux_src = src.clone();
+        if let Some(ff) = ff.filter(|_| !info.plan.is_native()) {
+            let written: u64 = results.iter().map(|r| r.bytes).sum();
+            let kbps = plan_kbps(&infos[i..], &subs, capacity, written).unwrap_or(ffmpeg::MAX_KBPS).max(ffmpeg::MIN_KBPS);
+            let prep_share = ms * (weight(info) - 1.0);
+            let what = if info.plan.reencodes_video() {
+                format!("Re-encoding episode {} of {} ({}, {:.1} Mbit/s)", i + 1, episodes.len(), ff.encoder.label(), kbps as f64 / 1000.0)
+            } else {
+                format!("Converting audio and subtitles of episode {} of {}", i + 1, episodes.len())
+            };
+            on(Progress::Phase(what));
+            let args = ffmpeg::prepare_args(ff.encoder, src, &temp, &info.plan, kbps, info.fps.unwrap_or(24.0));
+            let started = std::time::Instant::now();
+            let seconds = info.seconds.max(1.0);
+            let r = ffmpeg::run(&ff.path, &args, cancel, &mut |s| {
+                on(Progress::Fraction { done: done_before + (prep_share * (s / seconds).min(1.0)) as u64, total });
+            });
+            if let Err(e) = r {
+                let _ = fs::remove_file(&temp);
+                return Err(if cancel.load(Ordering::Relaxed) { AuthorError::Cancelled } else { AuthorError::Unsupported(e) });
+            }
+            on(Progress::Log(format!("{name}: prepared in {:.0} s", started.elapsed().as_secs_f64())));
+            done_before += prep_share as u64;
+            mux_src = temp.clone();
+        }
+        on(Progress::Phase(format!("Episode {} of {}", i + 1, episodes.len())));
         let clpi = bdmv_dir.join("CLIPINF").join(format!("{name}.clpi"));
         let mut log_lines = Vec::new();
-        let (clip, result) = author_clip(
-            src,
+        let r = author_clip(
+            &mux_src,
+            info.fps,
             &bdmv_dir.join("STREAM").join(format!("{name}.m2ts")),
             &clpi,
             opts,
             cancel,
-            &mut |pos| on(Progress::Fraction { done: done_before + pos, total }),
+            &mut |pos, len| on(Progress::Fraction { done: done_before + (ms * pos as f64 / len.max(1) as f64) as u64, total }),
             &mut |l| log_lines.push(l),
-        )?;
+        );
+        if mux_src != *src {
+            let _ = fs::remove_file(&temp);
+        }
+        let (clip, mut result) = r?;
+        result.source = src.clone();
         for l in log_lines {
             on(Progress::Log(l));
         }
@@ -460,7 +632,7 @@ pub fn author(episodes: &[PathBuf], out: &Path, opts: &AuthorOptions, cancel: &A
             result.bytes as f64 / 1e9,
             if result.late > 0 { format!(", {} late packets", result.late) } else { String::new() }
         )));
-        done_before += fs::metadata(src).map(|m| m.len()).unwrap_or(0);
+        done_before += ms as u64;
         let mut marks = Vec::new();
         let mut t = clip.start;
         while t < clip.end {
@@ -540,60 +712,176 @@ pub struct EpisodeInfo {
     pub height: u32,
     pub fps: Option<f64>,
     pub video_codec: String,
-    pub audio_codec: Option<String>,
-    /// ISO 639-2 codes and names of the text subtitle tracks.
+    /// Codec IDs of the audio tracks, in file order.
+    pub audio_codecs: Vec<String>,
+    /// Bitrate of each audio track in kbit/s where it can be read from the first frame (AC3).
+    pub audio_kbps: Vec<Option<u32>>,
+    /// ISO 639-2 codes and names of the subtitle tracks that can go on the disc.
     pub subtitles: Vec<(String, String)>,
-    /// A problem that stops this file from going on a Blu-ray, in words.
+    /// How FFmpeg must prepare the file (nothing to do when [`Plan::is_native`]).
+    pub plan: Plan,
+    /// Why the video is re-encoded, in words ("HEVC video").
+    pub reencode_reason: Option<String>,
+    /// A problem that stops this file from going on a Blu-ray at all, in words.
     pub problem: Option<String>,
 }
 
 impl EpisodeInfo {
-    /// Bytes on disc: the video as is, LPCM audio, and `languages` subtitle tracks
-    /// (≈16 MB per language-hour, measured), plus transport stream overhead.
-    pub fn estimated_bytes(&self, languages: usize) -> u64 {
-        let video = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0) as f64;
-        let audio = self.seconds * 192_000.0 * 1.2;
-        let subs = languages as f64 * self.seconds / 3600.0 * 16e6;
+    /// Bytes on disc with `subtitles` subtitle tracks (≈16 MB per track-hour), and, if the video
+    /// is re-encoded, at `video_kbps`. Copied video is the file as it is plus LPCM audio.
+    pub fn estimated_bytes(&self, subtitles: usize, video_kbps: u32) -> u64 {
+        let hours = self.seconds / 3600.0;
+        let subs = subtitles as f64 * hours * 16e6;
+        let lpcm = self.seconds * 192_000.0 * 1.2;
+        let ac3_640 = self.seconds * 80_000.0 * 1.05;
+        let mut audio = 0.0;
+        for ((codec, act), kbps) in self.audio_codecs.iter().zip(&self.plan.audio).zip(self.audio_kbps.iter().chain(std::iter::repeat(&None))) {
+            audio += match act {
+                Action::ToAc3 => ac3_640,
+                Action::Drop => 0.0,
+                _ if codec.starts_with("A_AAC") => lpcm,
+                // A copied AC3 track (already in the file size unless the video is re-encoded).
+                _ if self.plan.reencodes_video() => self.seconds * kbps.unwrap_or(640) as f64 * 125.0 * 1.05,
+                _ => 0.0,
+            };
+        }
+        let video = if self.plan.reencodes_video() {
+            self.seconds * video_kbps as f64 * 125.0 * VIDEO_OVERHEAD
+        } else {
+            std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0) as f64
+        };
         (video + audio + subs) as u64
     }
 }
 
-/// Reads an MKV's header and checks whether it can go on a Blu-ray as authored here.
+fn codec_name(id: &str) -> &str {
+    match id {
+        "V_MPEGH/ISO/HEVC" => "HEVC (H.265)",
+        "V_AV1" => "AV1",
+        "V_VP9" => "VP9",
+        "V_VP8" => "VP8",
+        "V_MPEG2" => "MPEG-2",
+        "V_MPEG4/ISO/AVC" => "H.264",
+        "V_MS/VFW/FOURCC" => "AVI-style (VfW)",
+        other => other.trim_start_matches("V_"),
+    }
+}
+
+/// Why `v` must be re-encoded for Blu-ray, or `None` when it can be copied.
+fn reencode_reason(v: &Track) -> Option<String> {
+    if v.codec_id != "V_MPEG4/ISO/AVC" {
+        return Some(format!("{} video", codec_name(&v.codec_id)));
+    }
+    if !matches!((v.width, v.height), (1920, 1080) | (1440, 1080) | (1280, 720)) {
+        return Some(format!("{}×{} picture", v.width, v.height));
+    }
+    let sps = AvcConfig::parse(&v.codec_private).ok().and_then(|c| c.sps.first().and_then(|s| h264::parse_sps(s)));
+    match sps {
+        None => Some("unreadable H.264 settings".into()),
+        Some(s) if !matches!(s.profile, 66 | 77 | 100) => Some(if s.profile == 110 { "10-bit H.264".into() } else { format!("H.264 profile {}", s.profile) }),
+        Some(s) if s.level > 41 => Some(format!("H.264 level {}.{}", s.level / 10, s.level % 10)),
+        Some(s) if !s.frame_mbs_only => Some("interlaced H.264".into()),
+        _ => None,
+    }
+}
+
+/// Bitrate of an AC3 frame (kbit/s), from its frmsizecod.
+fn ac3_kbps(frame: &[u8]) -> Option<u32> {
+    const RATES: [u32; 19] = [32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 576, 640];
+    if frame.len() < 5 || frame[0] != 0x0B || frame[1] != 0x77 {
+        return None;
+    }
+    RATES.get((frame[4] & 0x3F) as usize >> 1).copied()
+}
+
+/// Reads an MKV's header (and the first audio frames) and works out how it goes on a Blu-ray.
 pub fn analyze(path: &Path) -> Result<EpisodeInfo> {
-    let m = MkvReader::open(path)?;
+    let mut m = MkvReader::open(path)?;
+    let ac3: Vec<u64> = m.tracks.iter().filter(|t| t.kind == TrackKind::Audio && t.codec_id == "A_AC3").map(|t| t.number).collect();
+    let mut rates: Vec<(u64, u32)> = Vec::new();
+    let mut seen = 0;
+    while rates.len() < ac3.len() && seen < 5_000 {
+        let Ok(Some(f)) = m.next_frame() else { break };
+        seen += 1;
+        if ac3.contains(&f.track) && !rates.iter().any(|r| r.0 == f.track)
+            && let Some(k) = ac3_kbps(&f.data)
+        {
+            rates.push((f.track, k));
+        }
+    }
     let video = m.tracks.iter().find(|t| t.kind == TrackKind::Video);
-    let audio = m.tracks.iter().find(|t| t.kind == TrackKind::Audio);
-    let mut info = EpisodeInfo {
+    let audios: Vec<&Track> = m.tracks.iter().filter(|t| t.kind == TrackKind::Audio).collect();
+    let sub_tracks: Vec<&Track> = m.tracks.iter().filter(|t| t.kind == TrackKind::Subtitle).collect();
+    let reason = video.and_then(reencode_reason);
+    let audio_plan: Vec<Action> = audios
+        .iter()
+        .map(|a| {
+            let rate_ok = a.sample_rate as u32 == lpcm::SAMPLE_RATE;
+            if rate_ok && (a.codec_id == "A_AC3" || a.codec_id.starts_with("A_AAC") && a.channels <= 2) { Action::Copy } else { Action::ToAc3 }
+        })
+        .collect();
+    let sub_plan: Vec<Action> = sub_tracks
+        .iter()
+        .map(|s| match s.codec_id.as_str() {
+            "S_TEXT/UTF8" | "S_HDMV/PGS" => Action::Copy,
+            "S_TEXT/ASS" | "S_TEXT/SSA" | "S_ASS" | "S_SSA" => Action::ToText,
+            _ => Action::Drop,
+        })
+        .collect();
+    let subtitles = sub_tracks
+        .iter()
+        .zip(&sub_plan)
+        .filter(|(_, a)| **a != Action::Drop)
+        .map(|(t, _)| (t.language.clone(), if t.name.is_empty() { t.language.clone() } else { t.name.clone() }))
+        .collect();
+    let fps = video.and_then(|v| v.fps());
+    let plan = Plan {
+        video: match &reason {
+            Some(_) => Action::Reencode { scale: video.is_some_and(|v| !matches!((v.width, v.height), (1920, 1080) | (1440, 1080) | (1280, 720))) },
+            None => Action::Copy,
+        },
+        audio: audio_plan,
+        subtitles: sub_plan,
+    };
+    let problem = match video {
+        None => Some("no video track".into()),
+        Some(_) if audios.is_empty() => Some("no audio track".into()),
+        Some(v) => match fps {
+            None => Some("the video does not state its frame rate".into()),
+            Some(f) => {
+                // Scaled video becomes 1080p; check only the frame rate then.
+                let probe = Track { width: 1920, height: 1080, ..v.clone() };
+                video_coding(if plan.reencodes_video() { &probe } else { v }, f).err().map(|e| e.to_string())
+            }
+        },
+    };
+    Ok(EpisodeInfo {
         path: path.to_path_buf(),
         title: m.info.title.clone(),
         seconds: m.info.duration_ns.unwrap_or(0) as f64 / 1e9,
         width: video.map(|v| v.width).unwrap_or(0),
         height: video.map(|v| v.height).unwrap_or(0),
-        fps: video.and_then(|v| v.fps()),
+        fps,
         video_codec: video.map(|v| v.codec_id.clone()).unwrap_or_default(),
-        audio_codec: audio.map(|a| a.codec_id.clone()),
-        subtitles: m
-            .tracks
-            .iter()
-            .filter(|t| t.kind == TrackKind::Subtitle && t.codec_id == "S_TEXT/UTF8")
-            .map(|t| (t.language.clone(), if t.name.is_empty() { t.language.clone() } else { t.name.clone() }))
-            .collect(),
-        problem: None,
-    };
-    info.problem = match (video, audio) {
-        (None, _) => Some("no video track".into()),
-        (Some(v), _) if v.codec_id != "V_MPEG4/ISO/AVC" => Some(format!("video is {} (H.264 needed)", v.codec_id)),
-        (_, None) => Some("no audio track".into()),
-        (_, Some(a)) if !a.codec_id.starts_with("A_AAC") => Some(format!("audio is {} (only AAC is converted so far)", a.codec_id)),
-        (_, Some(a)) if a.sample_rate as u32 != lpcm::SAMPLE_RATE => Some(format!("audio is {} Hz (48 kHz needed)", a.sample_rate)),
-        (Some(v), _) => video_coding(v, info.fps.unwrap_or(0.0)).err().map(|e| e.to_string()),
-    };
-    Ok(info)
+        audio_codecs: audios.iter().map(|a| a.codec_id.clone()).collect(),
+        audio_kbps: audios.iter().map(|a| rates.iter().find(|r| r.0 == a.number).map(|r| r.1)).collect(),
+        subtitles,
+        plan,
+        reencode_reason: reason,
+        problem,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::series_title;
+
+    #[test]
+    fn ac3_bitrates() {
+        assert_eq!(super::ac3_kbps(&[0x0B, 0x77, 0x36, 0xAD, 0x24, 0x40]), Some(640));
+        assert_eq!(super::ac3_kbps(&[0x0B, 0x77, 0, 0, 0x14]), Some(192));
+        assert_eq!(super::ac3_kbps(&[0, 0, 0, 0, 0]), None);
+    }
 
     #[test]
     fn titles_from_names() {
