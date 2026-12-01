@@ -1,7 +1,7 @@
 name: Release
 
-# Builds the installers and attaches them to a draft GitHub release when a version tag such
-# as v1.0.0 is pushed. Can also be run by hand (Actions > Release > Run workflow); without a
+# Builds the installers and publishes them as a GitHub release when a version tag such as
+# v1.0.0 is pushed. Can also be run by hand (Actions > Release > Run workflow); without a
 # tag the installers are only kept as workflow artifacts.
 
 on:
@@ -147,7 +147,8 @@ jobs:
         run: cd dist && sha256sum Bitflare-* > SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
-          draft: true
+          draft: false
+          make_latest: true
           name: Bitflare ${{ needs.version.outputs.version }}
           files: |
             dist/Bitflare-*
