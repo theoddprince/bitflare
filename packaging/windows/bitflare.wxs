@@ -29,7 +29,7 @@
     <Property Id="ARPPRODUCTICON" Value="BitflareIcon" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/theoddprince/bitflare" />
     <Property Id="ARPHELPLINK" Value="https://github.com/theoddprince/bitflare/issues" />
-    <Property Id="ARPNOMODIFY" Value="1" />
+    <!-- ARPNOMODIFY is already set by WixUI_InstallDir; defining it here is an error (WIX0091). -->
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Bitflare" />
