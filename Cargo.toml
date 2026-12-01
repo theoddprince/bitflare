@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/bc-scsi", "crates/bc-drive", "crates/bc-fs", "crates/bc-audio", "crates/bc-meta", "crates/bc-burn", "crates/bc-cli", "crates/bc-gui"]
+members = ["crates/bc-scsi", "crates/bc-drive", "crates/bc-fs", "crates/bc-audio", "crates/bc-meta", "crates/bc-video", "crates/bc-burn", "crates/bc-cli", "crates/bc-gui"]
 default-members = ["crates/bc-gui"]
 
 [workspace.package]
-version = "0.9.2"
+version = "0.10.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/theoddprince/bitflare"
@@ -16,6 +16,7 @@ bc-fs = { path = "crates/bc-fs" }
 bc-burn = { path = "crates/bc-burn" }
 bc-audio = { path = "crates/bc-audio" }
 bc-meta = { path = "crates/bc-meta" }
+bc-video = { path = "crates/bc-video" }
 thiserror = "2"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

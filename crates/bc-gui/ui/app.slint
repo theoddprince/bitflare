@@ -12,6 +12,11 @@ export struct InfoRow {
     value: string,
 }
 
+export struct BdLang {
+    name: string,
+    on: bool,
+}
+
 component Overlay inherits Rectangle {
     background: #0f0c0aa6;
     TouchArea { }
@@ -62,6 +67,20 @@ export component AppWindow inherits Window {
     in-out property <int> data-selected: -1;
 
     in-out property <int> page: 1;
+
+    // Blu-ray Video page
+    in property <[[string]]> bd-rows;
+    in-out property <int> bd-selected: -1;
+    in-out property <string> bd-title;
+    in-out property <bool> bd-menu: true;
+    in property <[BdLang]> bd-langs;
+    in-out property <int> bd-media-index: 0;
+    in property <string> bd-size-text: "0 GB of 25 GB";
+    in property <float> bd-fill;
+    in property <bool> bd-over;
+    in property <string> bd-hint;
+    in property <bool> can-save-bd;
+    in property <bool> can-burn-bd;
 
     // Audio CD page
     in property <[[string]]> audio-rows;
@@ -175,6 +194,13 @@ export component AppWindow inherits Window {
     callback rip-lookup();
     callback rip-choose-folder();
     callback start-rip();
+    callback bd-add();
+    callback bd-remove();
+    callback bd-clear();
+    callback bd-lang-toggled(int);
+    callback bd-changed();
+    callback bd-save-folder();
+    callback open-bd-burn-dialog();
     callback add-audio();
     callback move-audio(int);
     callback remove-audio();
@@ -317,6 +343,15 @@ export component AppWindow inherits Window {
                         selected: root.page == 2;
                         clicked => {
                             root.page = 2;
+                        }
+                    }
+                    NavItem {
+                        text: "Blu-ray Video";
+                        subtitle: "MKV to a playable Blu-ray";
+                        icon: @image-url("icons/film.svg");
+                        selected: root.page == 7;
+                        clicked => {
+                            root.page = 7;
                         }
                     }
                     Rectangle {
@@ -680,6 +715,196 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                if root.page == 7: VerticalLayout {
+                    padding: 28px;
+                    spacing: 14px;
+                    HorizontalLayout {
+                        PageHeader {
+                            title: "Blu-ray Video";
+                            subtitle: "Turn MKV episodes into a Blu-ray your player can play, with subtitles and a menu.";
+                            icon: @image-url("icons/film.svg");
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Button {
+                                    text: "Add Episodes";
+                                    icon: @image-url("icons/file-plus.svg");
+                                    enabled: !root.busy;
+                                    clicked => {
+                                        root.bd-add();
+                                    }
+                                }
+                                Button {
+                                    text: "Remove";
+                                    icon: @image-url("icons/trash.svg");
+                                    enabled: root.bd-selected >= 0 && !root.busy;
+                                    clicked => {
+                                        root.bd-remove();
+                                    }
+                                }
+                                Button {
+                                    text: "Clear";
+                                    kind: "ghost";
+                                    icon: @image-url("icons/x-circle.svg");
+                                    enabled: root.bd-rows.length > 0 && !root.busy;
+                                    clicked => {
+                                        root.bd-clear();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 14px;
+                        vertical-stretch: 0;
+                        VerticalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: "DISC TITLE";
+                                font-size: 10px;
+                                font-weight: 700;
+                                letter-spacing: 0.8px;
+                                color: Theme.text-2;
+                            }
+                            LineEdit {
+                                width: 360px;
+                                text <=> root.bd-title;
+                                placeholder: "From the first file";
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: end;
+                            CheckBox {
+                                text: "Episode menu";
+                                checked <=> root.bd-menu;
+                            }
+                        }
+                    }
+                    Table {
+                        vertical-stretch: 1;
+                        columns: [
+                            { title: "#", stretch: 0.05 },
+                            { title: "FILE", stretch: 0.5 },
+                            { title: "LENGTH", stretch: 0.1 },
+                            { title: "VIDEO", stretch: 0.15 },
+                            { title: "STATUS", stretch: 0.2 },
+                        ];
+                        rows: root.bd-rows;
+                        current-row <=> root.bd-selected;
+                        empty-text: "Add MKV files. Audio is converted to PCM and text subtitles to Blu-ray subtitles; the video is kept as it is.";
+                        empty-icon: @image-url("icons/film.svg");
+                    }
+                    if root.bd-langs.length > 0: Rectangle {
+                        background: Theme.surface;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        height: langs-box.preferred-height;
+                        langs-box := VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+                            Text {
+                                text: "SUBTITLE LANGUAGES";
+                                font-size: 10px;
+                                font-weight: 700;
+                                letter-spacing: 0.8px;
+                                color: Theme.text-2;
+                            }
+                            Rectangle {
+                                property <int> cols: max(1, floor(self.width / 140px));
+                                height: ceil(root.bd-langs.length / self.cols) * 30px;
+                                for lang[i] in root.bd-langs: CheckBox {
+                                    x: mod(i, parent.cols) * 140px;
+                                    y: floor(i / parent.cols) * 30px;
+                                    width: 134px;
+                                    text: lang.name;
+                                    checked: lang.on;
+                                    toggled => {
+                                        root.bd-lang-toggled(i);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        background: Theme.surface;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        height: bd-footer.preferred-height;
+                        bd-footer := HorizontalLayout {
+                            padding: 14px;
+                            spacing: 16px;
+                            VerticalLayout {
+                                spacing: 6px;
+                                Text {
+                                text: "DISC";
+                                font-size: 10px;
+                                font-weight: 700;
+                                letter-spacing: 0.8px;
+                                color: Theme.text-2;
+                            }
+                                ComboBox {
+                                    width: 170px;
+                                    model: ["BD-25  (25 GB)", "BD-50  (50 GB)"];
+                                    current-index <=> root.bd-media-index;
+                                    selected(i) => {
+                                        root.bd-changed();
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 7px;
+                                alignment: center;
+                                Text {
+                                    text: root.bd-size-text;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    color: Theme.text;
+                                }
+                                ProgressBar {
+                                    value: root.bd-fill;
+                                    tone: root.bd-over ? "danger" : "accent";
+                                }
+                                Text {
+                                    text: root.bd-hint;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                    color: root.bd-over ? Theme.danger : root.can-burn-bd ? Theme.success : Theme.text-2;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Button {
+                                        text: "Save Blu-ray Folder";
+                                        icon: @image-url("icons/save.svg");
+                                        enabled: root.can-save-bd;
+                                        clicked => {
+                                            root.bd-save-folder();
+                                        }
+                                    }
+                                    Button {
+                                        text: "Burn Blu-ray";
+                                        kind: "primary";
+                                        icon: @image-url("icons/flame.svg");
+                                        enabled: root.can-burn-bd;
+                                        clicked => {
+                                            root.open-bd-burn-dialog();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if root.page == 2: VerticalLayout {
                     padding: 28px;
                     spacing: 16px;
