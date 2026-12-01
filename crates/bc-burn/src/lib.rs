@@ -12,6 +12,7 @@
 //! [`erase`] blanks and formats rewritable media.
 
 pub mod album;
+pub mod copy;
 pub mod dao;
 pub mod erase;
 pub mod read;

@@ -13,8 +13,8 @@ Status: ✅ done · 🚧 in progress · ⏳ not started
 | 3 | [CD and DVD-R burning, ISO 9660 / Joliet](#m3-cd-and-dvd-r-burning-iso-9660--joliet) | 0.4.0 | ✅ |
 | 4 | [Audio CD](#m4-audio-cd) | 0.5.0 | ✅ |
 | 5 | [Rip Audio CD](#m5-rip-audio-cd) | 0.6.0 | ✅ |
-| 6 | [Copy Disc](#m6-copy-disc) | 0.7.0 | 🚧 |
-| 7 | [macOS drive support](#m7-macos-drive-support) | 0.8.0 | ⏳ |
+| 6 | [Copy Disc](#m6-copy-disc) | 0.7.0 | ✅ |
+| 7 | [macOS drive support](#m7-macos-drive-support) | 0.8.0 | 🚧 |
 | 8 | [Installers and 1.0](#m8-installers-and-10) | 1.0.0 | ⏳ |
 
 ---
@@ -115,10 +115,17 @@ been run against the live services, and no real CD has been ripped yet.
 
 Replaces the "Copy Disc" placeholder page.
 
-- [ ] Drive-to-drive copy, or through a temporary image with one drive.
-- [ ] Raw CD copy with subchannel (mixed mode, CD-Extra, pregaps, ISRC, CD-Text).
-- [ ] Sector-exact DVD and Blu-ray copy, dual layer with the original layer break.
-- [ ] Verification; protected discs refused (same check as M1).
+- [x] Copy through a temporary image: with one drive (swap discs) or two (written straight
+      to the second drive in the same job).
+- [x] Audio and mixed-mode CD copy: audio read securely with offset correction, data tracks
+      sector by sector, written disc-at-once with the same track order and lengths.
+- [x] Sector-exact DVD, Blu-ray and data CD copy.
+- [x] Verification of data copies; protected discs refused (same check as M1).
+
+Not done: raw copies with subchannel data, so CD-Extra (multi-session), index-0 pregap
+positions, ISRC and CD-Text are not carried over (multi-session CDs are refused); the layer
+break of dual-layer discs is chosen by the drive, which matters only for DVD-Video.
+Untested on hardware.
 
 ## M7: macOS drive support
 

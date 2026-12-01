@@ -128,6 +128,12 @@
 - **Names** from the disc's CD-Text, or from MusicBrainz on request.
 - **FLAC or WAV** with tags, plus a cue sheet and a log with the CRC32 and AccurateRip checksums of every track.
 
+### Copy Disc
+
+- **1:1 copies** of data DVDs, Blu-rays and CDs (sector for sector, then verified), and of audio and mixed-mode CDs (read securely with offset correction, written disc-at-once).
+- **One drive or two:** the source is read into a temporary file first, so with one drive you just swap in a blank disc; with two, the copy goes straight to the second drive.
+- Protected discs are refused, like everywhere else in Bitflare.
+
 ### Erase Disc
 
 - **Quick or full erase** of CD-RW and DVD-RW.
@@ -157,9 +163,7 @@
 
 ## Roadmap
 
-Bitflare is in early alpha. The sidebar already shows every module, and the ones still in development describe what they will do.
-
-<img src="docs/screenshots/roadmap-page.png" alt="The Copy Disc page, listing what the module will do: drive-to-drive copy, raw CD copy with subchannel data, sector-exact DVD and Blu-ray copies, and verification" width="100%">
+Bitflare is in early alpha. Every module in the sidebar works; what remains is platform support, installers and testing on more hardware.
 
 | Module | Status |
 |---|---|
@@ -172,8 +176,8 @@ Bitflare is in early alpha. The sidebar already shows every module, and the ones
 | CD and DVD-R burning, ISO 9660 / Joliet, multi-session | ✅ Available |
 | Audio CD (WAV, FLAC, MP3, Ogg; audio BIN/CUE) | ✅ Available |
 | Rip Audio CD (secure mode, AccurateRip, FLAC) | ✅ Available |
-| Copy Disc (1:1 CD, DVD, Blu-ray) | ⏳ Next |
-| macOS drive support | ⏳ Planned |
+| Copy Disc (1:1 data discs, audio and mixed-mode CDs) | ✅ Available |
+| macOS drive support | ⏳ Next |
 | Installers (MSI, `.dmg`, AppImage, `.deb`) | ⏳ Planned |
 
 The detailed plan, with a checklist per milestone, is in [docs/MILESTONES.md](docs/MILESTONES.md).
@@ -206,6 +210,8 @@ bitflare-cli burn-audio --simulate a.mp3 b.wav                  # rehearse with 
 bitflare-cli audio-info song.mp3                                # length and tags
 bitflare-cli cd-info F:                                         # tracks, CD-Text, AccurateRip / MusicBrainz IDs
 bitflare-cli rip --offset 6 --musicbrainz --accuraterip --out D:\Music F:
+bitflare-cli copy --from F: --to G:                             # copy between two drives
+bitflare-cli copy --from F:                                     # one drive: swap discs when asked
 bitflare-cli eject F:
 bitflare-cli lock-test F:                            # check exclusive drive access (writes nothing)
 ```
