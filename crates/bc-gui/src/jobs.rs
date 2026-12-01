@@ -686,3 +686,94 @@ fn finish_ref(job: &mut JobUi, ok: bool, message: String, can_eject: bool) {
     let taken = std::mem::replace(job, JobUi::new(job.weak.clone(), job.state.clone()));
     taken.finish(ok, message, can_eject);
 }
+
+/// Where an authored Blu-ray goes.
+pub enum BlurayTarget {
+    /// Keep the BDMV folder here.
+    Folder(PathBuf),
+    /// Author into a temporary folder, then burn it to the disc in `dev`.
+    Burn { dev: DevicePath, settings: BurnSettings },
+}
+
+/// Authors a Blu-ray from MKV episodes, then saves or burns it.
+pub fn run_bluray(
+    weak: Weak<AppWindow>,
+    state: Shared,
+    cancel: Arc<AtomicBool>,
+    files: Vec<PathBuf>,
+    opts: bc_video::author::AuthorOptions,
+    target: BlurayTarget,
+) {
+    std::thread::spawn(move || {
+        let mut job = JobUi::new(weak, state);
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        let (out, staging) = match &target {
+            BlurayTarget::Folder(p) => (p.clone(), false),
+            BlurayTarget::Burn { .. } => (std::env::temp_dir().join(format!("bitflare-bluray-{stamp}")), true),
+        };
+        let cleanup = |out: &PathBuf| {
+            if staging {
+                let _ = std::fs::remove_dir_all(out);
+            }
+        };
+        job.log(format!("Authoring into {}", out.display()));
+        let result = bc_video::author::author(&files, &out, &opts, &cancel, &mut |p| match p {
+            bc_video::author::Progress::Phase(s) => job.phase(&s, 0),
+            bc_video::author::Progress::Fraction { done, total } => job.progress(done, total),
+            bc_video::author::Progress::Log(l) => job.log(l),
+        });
+        if let Err(e) = result {
+            cleanup(&out);
+            return match e {
+                bc_video::author::AuthorError::Cancelled => job.finish(false, "Cancelled; nothing was written to a disc.".into(), false),
+                e => {
+                    job.log(format!("Error: {e}"));
+                    job.finish(false, e.to_string(), false)
+                }
+            };
+        }
+        let BlurayTarget::Burn { dev, settings } = target else {
+            return job.finish(true, format!("Blu-ray folder saved to {}. Open it in VLC to check it, or burn it later.", out.display()), false);
+        };
+        job.phase("Building the disc file system", 0);
+        let label: String = opts.title.chars().filter(|c| !c.is_control()).take(30).collect();
+        let label = if label.trim().is_empty() { "BLURAY".to_string() } else { label };
+        let img = match bc_fs::udf::build(&[out.join("BDMV"), out.join("CERTIFICATE")], &UdfOptions::new(&label)) {
+            Ok(i) => i,
+            Err(e) => {
+                cleanup(&out);
+                return job.finish(false, format!("Could not build the disc image: {e}"), false);
+            }
+        };
+        job.log(format!("UDF 2.50 Blu-ray volume: {}", human_bytes(img.bytes())));
+        let mut drive = match bc_drive::Drive::open(&dev.path) {
+            Ok(d) => d,
+            Err(e) => {
+                cleanup(&out);
+                return job.finish(false, format!("Cannot open drive {}: {e}", dev.label), false);
+            }
+        };
+        let mut writing_started = false;
+        let result = bc_burn::burn(&mut drive, &img, &settings, &cancel, &mut |e| match e {
+            Event::Phase(p) => {
+                writing_started |= p == bc_burn::Phase::Writing;
+                job.phase(p.label(), 0);
+            }
+            Event::Progress { done, total } => job.progress(done * bc_fs::SECTOR, total * bc_fs::SECTOR),
+            Event::Log(l) => job.log(l),
+        });
+        drop(drive);
+        cleanup(&out);
+        match result {
+            Ok(()) => job.finish(true, "Blu-ray burned and verified. It is ready for your player.".into(), true),
+            Err(BurnError::Cancelled) => {
+                let msg = if writing_started { "Burning was cancelled. The disc is incomplete." } else { "Cancelled before anything was written." };
+                job.finish(false, msg.into(), false);
+            }
+            Err(e) => {
+                job.log(format!("Error: {e}"));
+                job.finish(false, e.to_string(), false);
+            }
+        }
+    });
+}

@@ -120,6 +120,12 @@
 - **Disc-at-once writing** with ISRC codes, as CD players expect. A **simulation** mode rehearses the whole burn with the laser off.
 - **Audio and mixed-mode BIN/CUE images** burn the same way from the Disc Images page.
 
+### Blu-ray Video
+
+- **MKV episodes to a Blu-ray** that a standalone player (for example a Sony BDP-S1700) can play. The video is kept as it is (H.264, no re-encoding); AAC audio becomes PCM, and text subtitles become Blu-ray subtitles, in every language the files carry, with Arabic, Hindi and Thai shaped correctly.
+- **Episode menu** with a button per episode; each episode plays on into the next, and chapters every 5 minutes let you skip.
+- **Pick the subtitle languages** and see the size against a BD-25 or BD-50 before you start. **Save Blu-ray Folder** to try it in VLC first, or **Burn Blu-ray** in one step.
+
 ### Rip Audio CD
 
 - **Secure mode:** every block is read twice, with the drive's cache flushed in between, and must match, with no C2 errors reported. Blocks that don't match are read again until two reads agree. Sectors that never do are listed in the log as suspicious rather than passed off as good.
@@ -163,7 +169,7 @@
 
 ## Roadmap
 
-Bitflare is in beta (0.9). Every module works and has automated tests against a simulated drive; burning BD-R and reading discs are proven on real hardware, and the remaining write paths (CD, DVD-R, audio CD, erase, copy) and the macOS backend need testing on real drives and media before 1.0.
+Bitflare is in beta (0.10). Every module works and has automated tests against a simulated drive; burning BD-R and reading discs are proven on real hardware, and the remaining write paths (CD, DVD-R, audio CD, erase, copy) and the macOS backend need testing on real drives and media before 1.0.
 
 | Module | Status |
 |---|---|
@@ -179,6 +185,7 @@ Bitflare is in beta (0.9). Every module works and has automated tests against a 
 | Copy Disc (1:1 data discs, audio and mixed-mode CDs) | ✅ Available |
 | macOS drive support (IOKit) | ✅ Available, untested on a Mac |
 | Installers (MSI, `.dmg`, AppImage, `.deb`), remembered settings | ✅ Available |
+| Blu-ray Video (MKV to BDMV, PGS subtitles, episode menu) | ✅ Available, untested on a player |
 
 The detailed plan, with a checklist per milestone, is in [docs/MILESTONES.md](docs/MILESTONES.md).
 
@@ -210,6 +217,8 @@ bitflare-cli burn-audio --simulate a.mp3 b.wav                  # rehearse with 
 bitflare-cli audio-info song.mp3                                # length and tags
 bitflare-cli cd-info F:                                         # tracks, CD-Text, AccurateRip / MusicBrainz IDs
 bitflare-cli rip --offset 6 --musicbrainz --accuraterip --out D:\Music F:
+bitflare-cli make-bluray --out D:\Show *.mkv                 # MKV episodes to a Blu-ray folder
+bitflare-cli make-bluray --subs eng,ger --burn F: *.mkv         # ...or burn it, with two subtitle languages
 bitflare-cli copy --from F: --to G:                             # copy between two drives
 bitflare-cli copy --from F:                                     # one drive: swap discs when asked
 bitflare-cli eject F:

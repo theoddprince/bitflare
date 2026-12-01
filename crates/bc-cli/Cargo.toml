@@ -15,5 +15,6 @@ bc-fs.workspace = true
 bc-burn.workspace = true
 bc-audio.workspace = true
 bc-meta.workspace = true
+bc-video.workspace = true
 anyhow.workspace = true
 clap.workspace = true

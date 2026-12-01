@@ -530,6 +530,67 @@ pub fn author(episodes: &[PathBuf], out: &Path, opts: &AuthorOptions, cancel: &A
     Ok(results)
 }
 
+/// What a file will contribute to the disc, read from its header only.
+#[derive(Debug, Clone)]
+pub struct EpisodeInfo {
+    pub path: PathBuf,
+    pub title: Option<String>,
+    pub seconds: f64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: Option<f64>,
+    pub video_codec: String,
+    pub audio_codec: Option<String>,
+    /// ISO 639-2 codes and names of the text subtitle tracks.
+    pub subtitles: Vec<(String, String)>,
+    /// A problem that stops this file from going on a Blu-ray, in words.
+    pub problem: Option<String>,
+}
+
+impl EpisodeInfo {
+    /// Bytes on disc: the video as is, LPCM audio, and `languages` subtitle tracks
+    /// (≈16 MB per language-hour, measured), plus transport stream overhead.
+    pub fn estimated_bytes(&self, languages: usize) -> u64 {
+        let video = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0) as f64;
+        let audio = self.seconds * 192_000.0 * 1.2;
+        let subs = languages as f64 * self.seconds / 3600.0 * 16e6;
+        (video + audio + subs) as u64
+    }
+}
+
+/// Reads an MKV's header and checks whether it can go on a Blu-ray as authored here.
+pub fn analyze(path: &Path) -> Result<EpisodeInfo> {
+    let m = MkvReader::open(path)?;
+    let video = m.tracks.iter().find(|t| t.kind == TrackKind::Video);
+    let audio = m.tracks.iter().find(|t| t.kind == TrackKind::Audio);
+    let mut info = EpisodeInfo {
+        path: path.to_path_buf(),
+        title: m.info.title.clone(),
+        seconds: m.info.duration_ns.unwrap_or(0) as f64 / 1e9,
+        width: video.map(|v| v.width).unwrap_or(0),
+        height: video.map(|v| v.height).unwrap_or(0),
+        fps: video.and_then(|v| v.fps()),
+        video_codec: video.map(|v| v.codec_id.clone()).unwrap_or_default(),
+        audio_codec: audio.map(|a| a.codec_id.clone()),
+        subtitles: m
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Subtitle && t.codec_id == "S_TEXT/UTF8")
+            .map(|t| (t.language.clone(), if t.name.is_empty() { t.language.clone() } else { t.name.clone() }))
+            .collect(),
+        problem: None,
+    };
+    info.problem = match (video, audio) {
+        (None, _) => Some("no video track".into()),
+        (Some(v), _) if v.codec_id != "V_MPEG4/ISO/AVC" => Some(format!("video is {} (H.264 needed)", v.codec_id)),
+        (_, None) => Some("no audio track".into()),
+        (_, Some(a)) if !a.codec_id.starts_with("A_AAC") => Some(format!("audio is {} (only AAC is converted so far)", a.codec_id)),
+        (_, Some(a)) if a.sample_rate as u32 != lpcm::SAMPLE_RATE => Some(format!("audio is {} Hz (48 kHz needed)", a.sample_rate)),
+        (Some(v), _) => video_coding(v, info.fps.unwrap_or(0.0)).err().map(|e| e.to_string()),
+    };
+    Ok(info)
+}
+
 #[cfg(test)]
 mod tests {
     use super::series_title;

@@ -16,6 +16,7 @@ Status: ✅ done · 🚧 in progress · ⏳ not started
 | 6 | [Copy Disc](#m6-copy-disc) | 0.7.0 | ✅ |
 | 7 | [macOS drive support](#m7-macos-drive-support) | 0.8.0 | ✅ (untested on a Mac) |
 | 8 | [Installers and 1.0](#m8-installers-and-10) | 0.9.0 | ✅ (1.0 after hardware testing) |
+| 9 | [Blu-ray Video](#m9-blu-ray-video) | 0.10.0 | ✅ (untested on a player) |
 
 ---
 
@@ -151,6 +152,31 @@ poller is off on macOS, since each drive access unmounts the disc.
 Version 0.9.0 rather than 1.0.0: most write paths have only run against the simulated drive.
 The release workflow has not run yet (it needs a tag), so the installers are unbuilt so far.
 
+## M9: Blu-ray Video
+
+Turns MKV episodes into a BDMV Blu-ray that a standalone player can play, natively in Rust
+(crate `bc-video`, no ffmpeg or tsMuxeR).
+
+- [x] MKV demuxer (lacing, zlib and header-stripping compression).
+- [x] H.264 remuxed without re-encoding: Annex B, an AUD per access unit, SPS/PPS before each IDR.
+- [x] AAC decoded to 48 kHz LPCM (Blu-ray does not allow AAC).
+- [x] M2TS muxer (192-byte packets, 27 MHz arrival times, PAT/PMT/PCR, aligned units).
+- [x] `index.bdmv`, `MovieObject.bdmv`, MPLS playlists with chapters every 5 minutes, CLPI
+      with EP maps, `BACKUP` copies; one title per episode, each playing on into the next.
+- [x] Text subtitles (`S_TEXT/UTF8`) rendered to PGS, one stream per language: shaping with
+      rustybuzz, right-to-left text, embedded Noto fonts (Latin, Arabic, Devanagari, Thai).
+- [x] Episode menu: an H.264 still background and an Interactive Graphics page with a button
+      per episode; First Play and Top Menu open it.
+- [x] GUI page **Blu-ray Video** (episodes, title, languages, size against BD-25/BD-50, Save
+      Blu-ray Folder, Burn Blu-ray) and `bitflare-cli make-bluray`.
+
+Checked in VLC 3 (libbluray): the menu, navigation, all 14 titles, seeking, chapters, and
+the subtitles in every language. A 14-episode, 15.6-hour series with 14 subtitle languages
+authors in about 2 minutes to 24.9 GB, inside a BD-25. Not done: video that is not H.264
+(HEVC, VP9 and AV1 are refused), audio other than AAC, image subtitles (PGS, VobSub) and ASS
+styling. Source GOPs longer than the 1 second the Blu-ray spec allows are passed through
+unchanged; most players accept that, but only a real player can confirm it.
+
 ## Before 1.0: hardware test checklist
 
 - [ ] Burn an `.iso` to BD-R and DVD+R; read an unprotected data disc to `.iso` (M1).
@@ -161,3 +187,5 @@ The release workflow has not run yet (it needs a tag), so the installers are unb
 - [ ] Copy a data DVD and an audio CD with one drive (M6).
 - [ ] On a Mac: `bitflare-cli drives`, `info`, then a burn (M7).
 - [ ] Install each package from a release build (M8).
+- [ ] Burn a Blu-ray Video to a BD-RE and play it on a standalone player: menu, every
+      episode, subtitles, audio, chapter skip; then on a BD-R (M9).

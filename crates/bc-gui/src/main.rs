@@ -44,6 +44,7 @@ enum BurnKind {
     Data,
     Image,
     Audio,
+    Bluray,
 }
 
 /// Sectors on an 80- and a 74-minute CD.
@@ -89,6 +90,10 @@ struct AppState {
     drive_name: String,
     /// Drive to select once drives are found (from the saved settings).
     preferred_drive: Option<String>,
+    /// MKV episodes for the Blu-ray Video page.
+    bd_files: Vec<bc_video::author::EpisodeInfo>,
+    /// Subtitle languages found in them: (ISO 639-2 code, name, included).
+    bd_langs: Vec<(String, String, bool)>,
     /// A disc read for copying, waiting for a blank disc.
     pending_copy: Option<Arc<bc_burn::copy::DiscCopy>>,
     /// Whether the inserted disc can be saved as an image: its size, or the reason it cannot.
@@ -394,6 +399,102 @@ fn update_data_view(ui: &AppWindow, state: &Shared) {
     update_audio_view(ui, &s);
     update_rip_view(ui, &s);
     update_copy_view(ui, &s);
+    update_bd_view(ui, &s);
+}
+
+/// Bytes the Blu-ray will take with the chosen subtitle languages.
+fn bd_bytes(s: &AppState) -> u64 {
+    s.bd_files
+        .iter()
+        .map(|f| {
+            let langs = f.subtitles.iter().filter(|(c, _)| s.bd_langs.iter().any(|(l, _, on)| l == c && *on)).count();
+            f.estimated_bytes(langs)
+        })
+        .sum()
+}
+
+fn update_bd_view(ui: &AppWindow, s: &AppState) {
+    let rows = s.bd_files.iter().enumerate().map(|(i, f)| {
+        let mins = f.seconds / 60.0;
+        vec![
+            (i + 1).to_string(),
+            f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            format!("{}:{:02}", mins as u64 / 60, mins as u64 % 60),
+            format!("{}p{}", f.height, f.fps.map(|r| format!(" {r:.3}").trim_end_matches('0').trim_end_matches('.').to_string()).unwrap_or_default()),
+            match &f.problem {
+                Some(p) => format!("Cannot use: {p}"),
+                None => format!("OK, {} subtitle languages", f.subtitles.len()),
+            },
+        ]
+    });
+    ui.set_bd_rows(table(rows));
+    let langs: Vec<BdLang> = s.bd_langs.iter().map(|(_, name, on)| BdLang { name: name.into(), on: *on }).collect();
+    ui.set_bd_langs(ModelRc::new(VecModel::from(langs)));
+    let cap: u64 = if ui.get_bd_media_index() == 1 { 50_050_629_632 } else { 25_025_314_816 };
+    let total = bd_bytes(s);
+    let over = total > cap;
+    ui.set_bd_size_text(format!("about {}  of  {}", human_bytes(total), human_bytes(cap)).into());
+    ui.set_bd_fill((total as f64 / cap as f64) as f32);
+    ui.set_bd_over(over);
+    let usable = !s.bd_files.is_empty() && s.bd_files.iter().all(|f| f.problem.is_none());
+    let bd_in_drive = matches!(s.disc_profile, Some(p) if p.family() == MediaFamily::Bd && p.is_recordable());
+    let fits_disc = s.disc_free.is_some_and(|free| total <= free);
+    ui.set_can_save_bd(!s.busy && usable);
+    ui.set_can_burn_bd(!s.busy && usable && !over && bd_in_drive && fits_disc);
+    let hint = if s.busy {
+        "Please wait — a task is running.".to_string()
+    } else if s.bd_files.is_empty() {
+        "Add the episodes, in order. File names like S01E01 sort themselves.".to_string()
+    } else if !usable {
+        "Some files cannot go on a Blu-ray as they are (see the list).".to_string()
+    } else if over {
+        "Too big for this disc. Untick some subtitle languages, remove episodes, or choose BD-50.".to_string()
+    } else if !bd_in_drive {
+        "Insert a blank BD-R or a formatted BD-RE to burn, or save the Blu-ray folder.".to_string()
+    } else if !fits_disc {
+        "The inserted disc does not have enough free space.".to_string()
+    } else {
+        format!("Ready to burn {} episodes.", s.bd_files.len())
+    };
+    ui.set_bd_hint(hint.into());
+    if ui.get_bd_selected() >= s.bd_files.len() as i32 {
+        ui.set_bd_selected(-1);
+    }
+}
+
+/// Rebuilds the subtitle language list from the files, keeping earlier choices.
+fn refresh_bd_langs(s: &mut AppState) {
+    let mut langs: Vec<(String, String, bool)> = Vec::new();
+    for f in &s.bd_files {
+        for (code, name) in &f.subtitles {
+            if !langs.iter().any(|(c, _, _)| c == code) {
+                let on = s.bd_langs.iter().find(|(c, _, _)| c == code).map(|(_, _, on)| *on).unwrap_or(true);
+                langs.push((code.clone(), name.clone(), on));
+            }
+        }
+    }
+    s.bd_langs = langs;
+}
+
+fn bd_options(ui: &AppWindow, s: &AppState) -> bc_video::author::AuthorOptions {
+    let title = ui.get_bd_title().trim().to_string();
+    let title = if title.is_empty() {
+        s.bd_files
+            .first()
+            .map(|f| {
+                bc_video::author::series_title(
+                    &f.title.clone().unwrap_or_else(|| f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                )
+            })
+            .unwrap_or_default()
+    } else {
+        title
+    };
+    bc_video::author::AuthorOptions {
+        subtitle_languages: Some(s.bd_langs.iter().filter(|(_, _, on)| *on).map(|(c, _, _)| c.clone()).collect()),
+        menu: ui.get_bd_menu(),
+        title,
+    }
 }
 
 fn update_copy_view(ui: &AppWindow, s: &AppState) {
@@ -684,7 +785,16 @@ fn open_burn_dialog(ui: &AppWindow, state: &Shared, kind: BurnKind) {
     let free = st.disc_free.map(human_bytes).unwrap_or_default();
     let target = ("Target".to_string(), format!("{media} in drive {dev}  ({free} free)"));
     let mut dao = false;
-    let rows = if kind == BurnKind::Audio {
+    let rows = if kind == BurnKind::Bluray {
+        let langs = st.bd_langs.iter().filter(|(_, _, on)| *on).count();
+        vec![
+            ("Episodes".to_string(), st.bd_files.len().to_string()),
+            ("Size".to_string(), format!("about {}", human_bytes(bd_bytes(&st)))),
+            ("Subtitles".to_string(), format!("{langs} languages")),
+            ("Menu".to_string(), if ui.get_bd_menu() { "episode menu".to_string() } else { "none".to_string() }),
+            target,
+        ]
+    } else if kind == BurnKind::Audio {
         dao = true;
         let gap = audio_gap(ui);
         vec![
@@ -721,6 +831,7 @@ fn open_burn_dialog(ui: &AppWindow, state: &Shared, kind: BurnKind) {
             BurnKind::Data => "Burn Data Disc",
             BurnKind::Image => "Burn Image",
             BurnKind::Audio => "Burn Audio CD",
+            BurnKind::Bluray => "Burn Blu-ray",
         }
         .into(),
     );
@@ -906,6 +1017,17 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(ui) = w.upgrade() else { return };
             ui.set_burn_dialog(false);
             let Some(dev) = current_drive(&s) else { return };
+            if s.lock().unwrap().burn_kind == BurnKind::Bluray {
+                let (files, opts, write_kbs) = {
+                    let st = s.lock().unwrap();
+                    let idx = ui.get_burn_speed_index().max(0) as usize;
+                    (st.bd_files.iter().map(|f| f.path.clone()).collect(), bd_options(&ui, &st), st.speeds.get(idx).copied().flatten())
+                };
+                let settings = BurnSettings { write_kbs, finalize: ui.get_burn_finalize(), verify: ui.get_burn_verify() };
+                let cancel = jobs::begin(&ui, &s, "Burning Blu-ray", true);
+                jobs::run_bluray(ui.as_weak(), s.clone(), cancel, files, opts, jobs::BlurayTarget::Burn { dev, settings });
+                return;
+            }
             let (source, title, write_kbs) = {
                 let st = s.lock().unwrap();
                 let idx = ui.get_burn_speed_index().max(0) as usize;
@@ -960,6 +1082,116 @@ fn main() -> Result<(), slint::PlatformError> {
             let sources = s.lock().unwrap().data.iter().map(|e| e.path.clone()).collect();
             let cancel = jobs::begin(&ui, &s, &format!("Creating image \"{label}\""), false);
             jobs::run_save_image(ui.as_weak(), s.clone(), cancel, sources, label, file_system(&ui), out);
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_bd_add(move || {
+            let Some(ui) = w.upgrade() else { return };
+            let mut files = rfd::FileDialog::new().set_title("Add MKV episodes").add_filter("Matroska video", &["mkv"]).pick_files().unwrap_or_default();
+            if files.is_empty() {
+                return;
+            }
+            files.sort();
+            set_busy(&ui, &s, true, "Reading the episodes…");
+            let (w, s) = (w.clone(), s.clone());
+            std::thread::spawn(move || {
+                let mut infos = Vec::new();
+                let mut failed = Vec::new();
+                for f in files {
+                    match bc_video::author::analyze(&f) {
+                        Ok(i) => infos.push(i),
+                        Err(e) => failed.push(format!("{}: {e}", f.display())),
+                    }
+                }
+                let _ = w.upgrade_in_event_loop(move |ui| {
+                    let n = infos.len();
+                    {
+                        let mut st = s.lock().unwrap();
+                        for i in infos {
+                            if !st.bd_files.iter().any(|x| x.path == i.path) {
+                                st.bd_files.push(i);
+                            }
+                        }
+                        st.bd_files.sort_by(|a, b| a.path.cmp(&b.path));
+                        refresh_bd_langs(&mut st);
+                    }
+                    let msg = match failed.first() {
+                        Some(e) => format!("Added {n} episode(s); {} could not be read: {e}", failed.len()),
+                        None => format!("Added {n} episode(s)."),
+                    };
+                    set_busy(&ui, &s, false, &msg);
+                });
+            });
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_bd_remove(move || {
+            let Some(ui) = w.upgrade() else { return };
+            let i = ui.get_bd_selected();
+            {
+                let mut st = s.lock().unwrap();
+                if i >= 0 && (i as usize) < st.bd_files.len() {
+                    st.bd_files.remove(i as usize);
+                    refresh_bd_langs(&mut st);
+                }
+            }
+            ui.set_bd_selected(-1);
+            update_data_view(&ui, &s);
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_bd_clear(move || {
+            let Some(ui) = w.upgrade() else { return };
+            {
+                let mut st = s.lock().unwrap();
+                st.bd_files.clear();
+                st.bd_langs.clear();
+            }
+            update_data_view(&ui, &s);
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_bd_lang_toggled(move |i| {
+            let Some(ui) = w.upgrade() else { return };
+            if let Some(l) = s.lock().unwrap().bd_langs.get_mut(i as usize) {
+                l.2 = !l.2;
+            }
+            update_data_view(&ui, &s);
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_bd_changed(move || {
+            if let Some(ui) = w.upgrade() {
+                update_data_view(&ui, &s);
+            }
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_bd_save_folder(move || {
+            let Some(ui) = w.upgrade() else { return };
+            let Some(dir) = rfd::FileDialog::new().set_title("Save the Blu-ray folder in").pick_folder() else { return };
+            let (files, opts) = {
+                let st = s.lock().unwrap();
+                (st.bd_files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(), bd_options(&ui, &st))
+            };
+            let name: String = opts.title.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
+            let out = dir.join(if name.trim().is_empty() { "Blu-ray".to_string() } else { name.trim().to_string() });
+            let cancel = jobs::begin(&ui, &s, "Making Blu-ray folder", false);
+            jobs::run_bluray(ui.as_weak(), s.clone(), cancel, files, opts, jobs::BlurayTarget::Folder(out));
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_open_bd_burn_dialog(move || {
+            if let Some(ui) = w.upgrade() {
+                open_burn_dialog(&ui, &s, BurnKind::Bluray);
+            }
         });
     }
     {

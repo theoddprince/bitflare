@@ -174,6 +174,27 @@ enum Cmd {
         #[arg(long)]
         simulate: bool,
     },
+    /// Make a Blu-ray (BDMV) from MKV episodes: converts audio and subtitles, adds a menu
+    MakeBluray {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Folder the BDMV structure is written to
+        #[arg(long)]
+        out: PathBuf,
+        /// Title on the menu (default: from the first file)
+        #[arg(long, default_value = "")]
+        title: String,
+        /// Subtitle languages to include (ISO 639-2, comma separated), "all" or "none"
+        #[arg(long, default_value = "all")]
+        subs: String,
+        #[arg(long)]
+        no_menu: bool,
+        /// Burn the result to the blank disc in this drive
+        #[arg(long)]
+        burn: Option<String>,
+        #[arg(long)]
+        speed: Option<f64>,
+    },
     /// Show the length and tags of audio files, decoding each once to check it
     AudioInfo {
         #[arg(required = true)]
@@ -210,6 +231,15 @@ fn main() -> Result<()> {
         Cmd::LsImage { image } => ls_image(&image),
         Cmd::AudioInfo { files } => audio_info(&files),
         Cmd::CdInfo { drive } => cd_info(&resolve(drive)?),
+        Cmd::MakeBluray {
+            files,
+            out,
+            title,
+            subs,
+            no_menu,
+            burn,
+            speed,
+        } => make_bluray(&files, &out, &title, &subs, !no_menu, burn.as_deref(), speed),
         Cmd::Copy {
             from,
             to,
@@ -499,6 +529,56 @@ Read {}", c.summary);
     copy::write_copy(&mut dst, &copy, &settings, &cancel, &mut printer())?;
     println!("
 Copy finished.");
+    Ok(())
+}
+
+fn make_bluray(files: &[PathBuf], out: &Path, title: &str, subs: &str, menu: bool, burn: Option<&str>, speed: Option<f64>) -> Result<()> {
+    use bc_video::author::{self, AuthorOptions, Progress};
+    let mut files = files.to_vec();
+    files.sort();
+    let mut total = 0u64;
+    for f in &files {
+        let i = author::analyze(f)?;
+        if let Some(p) = &i.problem {
+            bail!("{}: {p}", f.display());
+        }
+        let langs = match subs {
+            "all" => i.subtitles.len(),
+            "none" => 0,
+            list => i.subtitles.iter().filter(|(c, _)| list.split(',').any(|l| l.trim() == c)).count(),
+        };
+        total += i.estimated_bytes(langs);
+    }
+    println!("{} files, about {:.1} GB on disc", files.len(), total as f64 / 1e9);
+    let opts = AuthorOptions {
+        subtitle_languages: match subs {
+            "all" => None,
+            "none" => Some(Vec::new()),
+            list => Some(list.split(',').map(|s| s.trim().to_string()).collect()),
+        },
+        menu,
+        title: title.to_string(),
+    };
+    let cancel = AtomicBool::new(false);
+    author::author(&files, out, &opts, &cancel, &mut |p| match p {
+        Progress::Phase(s) => eprintln!("
+{s}"),
+        Progress::Fraction { done, total } => eprint!("{CR}  {:5.1}%", done as f64 * 100.0 / total.max(1) as f64),
+        Progress::Log(l) => eprintln!("
+  {l}"),
+    })?;
+    println!("
+Blu-ray folder: {}", out.display());
+    if let Some(drive) = burn {
+        let label: String = bc_video::author::series_title(title).chars().take(30).collect();
+        let label = if label.trim().is_empty() { "BLURAY".to_string() } else { label };
+        let img = bc_fs::udf::build(&[out.join("BDMV"), out.join("CERTIFICATE")], &bc_fs::udf::UdfOptions::new(&label))?;
+        let mut d = Drive::open(drive).with_context(|| format!("opening {drive}"))?;
+        let settings = BurnSettings { write_kbs: speed_kbs(&mut d, speed)?, finalize: true, verify: true };
+        bc_burn::burn(&mut d, &img, &settings, &cancel, &mut printer())?;
+        println!("
+Blu-ray burned and verified.");
+    }
     Ok(())
 }
 
