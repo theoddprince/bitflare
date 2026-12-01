@@ -114,6 +114,16 @@ export component AppWindow inherits Window {
     in property <string> read-hint;
     in property <bool> can-read-disc;
 
+    // Erase page
+    in property <bool> can-erase;
+    in property <bool> erase-is-bd-re;
+    in property <string> erase-hint;
+    in-out property <int> erase-mode-index: 0;
+    in-out property <bool> erase-spare: true;
+    in-out property <bool> erase-confirm;
+    in property <string> erase-plan;
+    in property <string> erase-estimate;
+
     // Burn dialog
     in property <bool> can-burn;
     in-out property <bool> burn-dialog;
@@ -129,6 +139,7 @@ export component AppWindow inherits Window {
     in property <bool> job-running;
     in property <bool> job-ok;
     in property <bool> job-is-burn;
+    in property <bool> job-is-erase;
     in property <bool> job-can-eject;
     in property <string> job-title;
     in property <string> job-phase;
@@ -153,6 +164,8 @@ export component AppWindow inherits Window {
     callback close-job();
     callback eject-after-job();
     callback copy-log();
+    callback request-erase();
+    callback start-erase();
     callback choose-image();
     callback open-image-burn-dialog();
     callback checksum-image();
@@ -799,16 +812,77 @@ export component AppWindow inherits Window {
                         "Output to FLAC or WAV with tags, plus a cue sheet.",
                     ];
                 }
-                if root.page == 6: PlannedPage {
-                    title: "Erase Disc";
-                    subtitle: "Clear rewritable media so it can be reused.";
-                    icon: @image-url("icons/eraser.svg");
-                    milestone: "the erase milestone";
-                    features: [
-                        "Quick and full erase for CD-RW and DVD-RW.",
-                        "Formatting for DVD+RW, DVD-RAM and BD-RE.",
-                        "Shows the media type and current state before erasing.",
-                    ];
+                if root.page == 6: VerticalLayout {
+                    padding: 28px;
+                    spacing: 18px;
+                    alignment: start;
+                    PageHeader {
+                        title: "Erase Disc";
+                        subtitle: "Erase CD-RW and DVD-RW, and format DVD+RW, BD-RE and DVD-RAM, so they can be used again.";
+                        icon: @image-url("icons/eraser.svg");
+                    }
+                    HorizontalLayout {
+                        spacing: 18px;
+                        Card {
+                            title: "Disc";
+                            icon: @image-url("icons/disc.svg");
+                            horizontal-stretch: 1;
+                            VerticalLayout {
+                                spacing: 9px;
+                                for r in root.disc-rows: KeyValue {
+                                    key: r.key;
+                                    value: r.value;
+                                    key-width: 110px;
+                                }
+                            }
+                        }
+                        Card {
+                            title: "Erase options";
+                            icon: @image-url("icons/eraser.svg");
+                            horizontal-stretch: 1;
+                            HorizontalLayout {
+                                spacing: 12px;
+                                Text {
+                                    text: "Method";
+                                    width: 80px;
+                                    vertical-alignment: center;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                }
+                                ComboBox {
+                                    model: ["Quick  (about a minute)", "Full  (every sector, slow)"];
+                                    current-index <=> root.erase-mode-index;
+                                }
+                            }
+                            if root.erase-is-bd-re: CheckBox {
+                                text: "Keep spare areas, so the drive can replace worn sectors (recommended)";
+                                checked <=> root.erase-spare;
+                            }
+                            Text {
+                                text: root.erase-hint;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                                color: root.can-erase ? Theme.text-2 : Theme.danger;
+                            }
+                            HorizontalLayout {
+                                alignment: end;
+                                Button {
+                                    text: "Erase Disc";
+                                    kind: "primary";
+                                    icon: @image-url("icons/eraser.svg");
+                                    enabled: root.can-erase;
+                                    clicked => {
+                                        root.request-erase();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Banner {
+                        tone: "warn";
+                        text: "Erasing removes everything on the disc. Write-once discs (CD-R, DVD±R, BD-R) cannot be erased.";
+                    }
                 }
             }
         }
@@ -846,6 +920,81 @@ export component AppWindow inherits Window {
                     vertical-alignment: center;
                     font-size: 11px;
                     color: Theme.text-3;
+                }
+            }
+        }
+    }
+
+    // ── Erase confirmation ───────────────────────────────────────────────────
+    if root.erase-confirm: Overlay {
+        Rectangle {
+            width: 520px;
+            height: erase-layout.preferred-height;
+            background: Theme.surface;
+            border-radius: 14px;
+            drop-shadow-blur: 40px;
+            drop-shadow-offset-y: 10px;
+            drop-shadow-color: #00000066;
+            erase-layout := VerticalLayout {
+                padding: 26px;
+                spacing: 16px;
+                HorizontalLayout {
+                    spacing: 14px;
+                    Rectangle {
+                        width: 44px;
+                        height: 44px;
+                        border-radius: 22px;
+                        background: Theme.danger-soft;
+                        Image {
+                            source: @image-url("icons/eraser.svg");
+                            width: 22px;
+                            height: 22px;
+                            colorize: Theme.danger;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: "Erase this disc?";
+                            font-size: 20px;
+                            font-weight: 700;
+                            color: Theme.text;
+                        }
+                        Text {
+                            text: "Expected time: " + root.erase-estimate;
+                            font-size: 12px;
+                            color: Theme.text-2;
+                        }
+                    }
+                }
+                Text {
+                    text: root.erase-plan;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                    color: Theme.text;
+                }
+                Banner {
+                    tone: "warn";
+                    text: "Everything on the disc will be lost. Once erasing has started it cannot be stopped.";
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 10px;
+                    Button {
+                        text: "Cancel";
+                        clicked => {
+                            root.erase-confirm = false;
+                        }
+                    }
+                    Button {
+                        text: "Erase";
+                        kind: "primary";
+                        icon: @image-url("icons/eraser.svg");
+                        clicked => {
+                            root.start-erase();
+                        }
+                    }
                 }
             }
         }
@@ -984,7 +1133,7 @@ export component AppWindow inherits Window {
                         border-radius: 22px;
                         background: root.job-running ? Theme.accent-soft : root.job-ok ? Theme.success-soft : Theme.danger-soft;
                         Image {
-                            source: root.job-running ? (root.job-is-burn ? @image-url("icons/flame.svg") : @image-url("icons/save.svg"))
+                            source: root.job-running ? (root.job-is-erase ? @image-url("icons/eraser.svg") : root.job-is-burn ? @image-url("icons/flame.svg") : @image-url("icons/save.svg"))
                                 : root.job-ok ? @image-url("icons/check-circle.svg") : @image-url("icons/alert.svg");
                             width: 22px;
                             height: 22px;

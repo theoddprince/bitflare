@@ -314,6 +314,67 @@ impl CopyProtection {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormatState {
+    Unformatted,
+    Formatted,
+    NoMedia,
+}
+
+/// One "formattable capacity" descriptor from READ FORMAT CAPACITIES.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FormatDescriptor {
+    pub blocks: u32,
+    pub format_type: u8,
+    /// 24-bit type-dependent parameter, passed back unchanged to FORMAT UNIT.
+    pub param: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormatCapacities {
+    pub current_blocks: u32,
+    pub state: FormatState,
+    pub formattable: Vec<FormatDescriptor>,
+}
+
+impl FormatCapacities {
+    pub fn parse(d: &[u8]) -> Result<FormatCapacities> {
+        if d.len() < 12 {
+            return Err(short("format capacities", d.len(), 12));
+        }
+        let end = (4 + d[3] as usize).min(d.len());
+        let state = match d[8] & 0x03 {
+            1 => FormatState::Unformatted,
+            2 => FormatState::Formatted,
+            _ => FormatState::NoMedia,
+        };
+        let formattable = d[12..end.max(12)]
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|e| FormatDescriptor {
+                blocks: be32(&e[0..4]),
+                format_type: e[4] >> 2,
+                param: u32::from_be_bytes([0, e[5], e[6], e[7]]),
+            })
+            .collect();
+        Ok(FormatCapacities {
+            current_blocks: be32(&d[4..8]),
+            state,
+            formattable,
+        })
+    }
+
+    pub fn find(&self, format_type: u8) -> Option<FormatDescriptor> {
+        self.formattable.iter().copied().find(|f| f.format_type == format_type)
+    }
+}
+
+/// Fraction done (0.0-1.0) from the sense-key-specific progress indicator, when the drive sets one.
+pub fn sense_progress(d: &[u8]) -> Option<f32> {
+    (d.len() >= 18 && d[15] & 0x80 != 0).then(|| be16(&d[16..18]) as f32 / 65536.0)
+}
+
 /// Parses GET PERFORMANCE type 03h: an 8-byte header, then 16-byte write speed descriptors.
 pub fn parse_write_speeds(d: &[u8]) -> Result<Vec<u32>> {
     if d.len() < 8 {
@@ -466,6 +527,18 @@ impl Drive {
         })
     }
 
+    pub fn format_capacities(&mut self) -> Result<FormatCapacities> {
+        let d = self.read_in(&cdb::read_format_capacities(252), 252)?;
+        FormatCapacities::parse(&d)
+    }
+
+    /// Asks for the sense data of a long-running operation (format, blank) and returns its
+    /// progress, when the drive reports one.
+    pub fn operation_progress(&mut self) -> Option<f32> {
+        let d = self.read_in(&cdb::request_sense(18), 18).ok()?;
+        sense_progress(&d)
+    }
+
     pub fn eject(&mut self) -> Result<()> {
         let _ = self.t.command(&cdb::prevent_allow_medium_removal(false), DataDir::None, &mut []);
         self.t.command(&cdb::start_stop_unit(false, true), DataDir::None, &mut [])?;
@@ -614,6 +687,32 @@ mod tests {
             Reply::Data(vec![0, 6, 0, 0, 0x01, 0xFE, 0, 0]),
         )));
         assert_eq!(drive.dvd_copy_protection().unwrap(), CopyProtection::CssCppm);
+    }
+
+    #[test]
+    fn format_capacities_of_blank_bd_re() {
+        let mut d = vec![0, 0, 0, 24];
+        d.extend(12_219_392u32.to_be_bytes());
+        d.extend([0x01, 0, 0x08, 0]);
+        d.extend(11_826_176u32.to_be_bytes());
+        d.extend([0x30 << 2, 0, 0x30, 0]);
+        d.extend(12_219_392u32.to_be_bytes());
+        d.extend([0x31 << 2, 0, 0, 0]);
+        let f = FormatCapacities::parse(&d).unwrap();
+        assert_eq!(f.state, FormatState::Unformatted);
+        assert_eq!(f.formattable.len(), 2);
+        assert_eq!(f.find(0x30).unwrap().param, 0x3000);
+        assert_eq!(f.find(0x31).unwrap().blocks, 12_219_392);
+    }
+
+    #[test]
+    fn progress_indicator() {
+        let mut d = vec![0u8; 18];
+        d[15] = 0x80;
+        d[16] = 0x80;
+        assert_eq!(sense_progress(&d), Some(0.5));
+        d[15] = 0;
+        assert_eq!(sense_progress(&d), None);
     }
 
     #[test]

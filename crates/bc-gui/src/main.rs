@@ -56,6 +56,8 @@ struct AppState {
     burn_image_mode: bool,
     /// Whether the inserted disc can be saved as an image: its size, or the reason it cannot.
     read_source: Option<Result<u64, String>>,
+    /// The erase plan shown in the confirmation dialog.
+    erase_plan: Option<bc_burn::erase::ErasePlan>,
 }
 
 type Shared = Arc<Mutex<AppState>>;
@@ -303,6 +305,8 @@ fn update_data_view(ui: &AppWindow, state: &Shared) {
         "Ready to burn."
     } else if s.disc_free.is_some() {
         "The compilation does not fit on the inserted disc."
+    } else if s.disc_profile.is_some_and(|p| p.is_rewritable()) {
+        "This rewritable disc is not ready to burn. Erase or format it on the Erase Disc page first."
     } else if s.has_disc == Some(true) {
         "The inserted disc is finalized or not writable. Insert a blank or rewritable disc to burn."
     } else {
@@ -313,6 +317,23 @@ fn update_data_view(ui: &AppWindow, state: &Shared) {
         ui.set_data_selected(-1);
     }
     update_images_view(ui, &s);
+    update_erase_view(ui, &s);
+}
+
+/// Refreshes the Erase Disc page from the inserted disc.
+fn update_erase_view(ui: &AppWindow, s: &AppState) {
+    let profile = s.disc_profile;
+    ui.set_erase_is_bd_re(profile == Some(Profile::BD_RE));
+    let (hint, ok) = match profile {
+        _ if s.busy => ("Please wait — a task is running.".to_string(), false),
+        None if s.has_disc == Some(true) => ("The disc type could not be determined.".to_string(), false),
+        None => ("Insert a rewritable disc (CD-RW, DVD±RW, DVD-RAM or BD-RE).".to_string(), false),
+        Some(p) if p.is_rewritable() => (format!("{} inserted. You will be asked to confirm before anything is erased.", p.name()), true),
+        Some(p) if p.is_recordable() => (format!("A {} is write-once and cannot be erased.", p.name()), false),
+        Some(p) => (format!("A {} cannot be erased.", p.name()), false),
+    };
+    ui.set_erase_hint(hint.into());
+    ui.set_can_erase(ok);
 }
 
 /// Refreshes the Disc Images page from the chosen image and the inserted disc.
@@ -570,6 +591,48 @@ fn main() -> Result<(), slint::PlatformError> {
             let sources = s.lock().unwrap().data.iter().map(|e| e.path.clone()).collect();
             let cancel = jobs::begin(&ui, &s, &format!("Creating image \"{label}\""), false);
             jobs::run_save_image(ui.as_weak(), s.clone(), cancel, sources, label, out);
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_request_erase(move || {
+            let Some(ui) = w.upgrade() else { return };
+            let Some(dev) = current_drive(&s) else { return };
+            let mode = if ui.get_erase_mode_index() == 1 {
+                bc_burn::erase::EraseMode::Full
+            } else {
+                bc_burn::erase::EraseMode::Quick
+            };
+            let spare = ui.get_erase_spare();
+            set_busy(&ui, &s, true, "Checking the disc…");
+            let (w, s) = (w.clone(), s.clone());
+            std::thread::spawn(move || {
+                let plan = bc_drive::Drive::open(&dev.path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut d| bc_burn::erase::plan(&mut d, mode, spare).map_err(|e| e.to_string()));
+                let _ = w.upgrade_in_event_loop(move |ui| match plan {
+                    Ok(p) => {
+                        set_busy(&ui, &s, false, "Ready");
+                        ui.set_erase_plan(p.description.clone().into());
+                        ui.set_erase_estimate(p.estimate.into());
+                        s.lock().unwrap().erase_plan = Some(p);
+                        ui.set_erase_confirm(true);
+                    }
+                    Err(e) => set_busy(&ui, &s, false, &format!("Cannot erase: {e}")),
+                });
+            });
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_start_erase(move || {
+            let Some(ui) = w.upgrade() else { return };
+            ui.set_erase_confirm(false);
+            let Some(dev) = current_drive(&s) else { return };
+            let Some(plan) = s.lock().unwrap().erase_plan.take() else { return };
+            let cancel = jobs::begin(&ui, &s, &format!("Erasing {}", plan.profile.name()), false);
+            ui.set_job_is_erase(true);
+            jobs::run_erase(ui.as_weak(), s.clone(), cancel, dev, plan);
         });
     }
     {
