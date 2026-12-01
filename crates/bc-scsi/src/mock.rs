@@ -1,6 +1,6 @@
 //! Scripted transport for testing drive logic without hardware.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use crate::{CommandResult, DataDir, DriveTransport, Result, STATUS_CHECK_CONDITION, STATUS_GOOD, Sense};
@@ -16,6 +16,7 @@ pub enum Reply {
 pub struct MockTransport {
     by_cdb: HashMap<Vec<u8>, Reply>,
     by_opcode: HashMap<u8, Reply>,
+    queued: HashMap<u8, VecDeque<Reply>>,
     pub log: Vec<Vec<u8>>,
 }
 
@@ -26,6 +27,12 @@ impl MockTransport {
 
     pub fn on_opcode(mut self, opcode: u8, reply: Reply) -> Self {
         self.by_opcode.insert(opcode, reply);
+        self
+    }
+
+    /// Replies used once each, in order, before falling back to the other rules.
+    pub fn queue(mut self, opcode: u8, replies: impl IntoIterator<Item = Reply>) -> Self {
+        self.queued.entry(opcode).or_default().extend(replies);
         self
     }
 
@@ -44,11 +51,10 @@ impl DriveTransport for MockTransport {
         _timeout: Duration,
     ) -> Result<CommandResult> {
         self.log.push(cdb.to_vec());
-        let reply = self
-            .by_cdb
-            .get(cdb)
-            .or_else(|| self.by_opcode.get(&cdb[0]))
-            .cloned()
+        let queued = self.queued.get_mut(&cdb[0]).and_then(VecDeque::pop_front);
+        let reply = queued
+            .or_else(|| self.by_cdb.get(cdb).cloned())
+            .or_else(|| self.by_opcode.get(&cdb[0]).cloned())
             .unwrap_or(Reply::Check(Sense {
                 key: crate::sense::key::ILLEGAL_REQUEST,
                 asc: 0x20,

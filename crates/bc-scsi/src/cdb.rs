@@ -3,9 +3,11 @@
 pub mod op {
     pub const TEST_UNIT_READY: u8 = 0x00;
     pub const REQUEST_SENSE: u8 = 0x03;
+    pub const FORMAT_UNIT: u8 = 0x04;
     pub const INQUIRY: u8 = 0x12;
     pub const START_STOP_UNIT: u8 = 0x1B;
     pub const PREVENT_ALLOW_MEDIUM_REMOVAL: u8 = 0x1E;
+    pub const READ_FORMAT_CAPACITIES: u8 = 0x23;
     pub const READ_CAPACITY: u8 = 0x25;
     pub const READ_10: u8 = 0x28;
     pub const WRITE_10: u8 = 0x2A;
@@ -21,10 +23,59 @@ pub mod op {
     pub const MODE_SENSE_10: u8 = 0x5A;
     pub const READ_DISC_STRUCTURE: u8 = 0xAD;
     pub const READ_CD: u8 = 0xBE;
+    pub const BLANK: u8 = 0xA1;
 }
 
 pub fn test_unit_ready() -> [u8; 6] {
     [op::TEST_UNIT_READY, 0, 0, 0, 0, 0]
+}
+
+pub fn request_sense(alloc: u8) -> [u8; 6] {
+    [op::REQUEST_SENSE, 0, 0, 0, alloc, 0]
+}
+
+pub mod blank_type {
+    /// Erase the whole disc.
+    pub const FULL: u8 = 0x0;
+    /// Erase only the lead-in/PMA and TOC (seconds to a minute).
+    pub const MINIMAL: u8 = 0x1;
+}
+
+/// BLANK for CD-RW and DVD-RW. With `immediate` the drive returns at once and reports
+/// progress through REQUEST SENSE.
+pub fn blank(immediate: bool, blank_type: u8) -> [u8; 12] {
+    [op::BLANK, ((immediate as u8) << 4) | (blank_type & 0x07), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+/// FORMAT UNIT with a parameter list (FmtData=1, format code 001b). The 12-byte parameter
+/// list comes from [`format_parameters`].
+pub fn format_unit() -> [u8; 6] {
+    [op::FORMAT_UNIT, 0x11, 0, 0, 0, 0]
+}
+
+/// Format list header plus one format descriptor.
+pub fn format_parameters(immediate: bool, blocks: u32, format_type: u8, subtype: u8, param: u32) -> [u8; 12] {
+    let b = blocks.to_be_bytes();
+    let p = param.to_be_bytes();
+    [
+        0,
+        (immediate as u8) << 1,
+        0,
+        8,
+        b[0],
+        b[1],
+        b[2],
+        b[3],
+        (format_type << 2) | (subtype & 0x03),
+        p[1],
+        p[2],
+        p[3],
+    ]
+}
+
+pub fn read_format_capacities(alloc: u16) -> [u8; 10] {
+    let a = alloc.to_be_bytes();
+    [op::READ_FORMAT_CAPACITIES, 0, 0, 0, 0, 0, 0, a[0], a[1], 0]
 }
 
 pub fn inquiry(alloc: u8) -> [u8; 6] {
@@ -241,6 +292,16 @@ mod tests {
             [0x5B, 1, 6, 0, 0, 0, 0, 0, 0, 0]
         );
         assert_eq!(synchronize_cache(true)[1], 0x02);
+    }
+
+    #[test]
+    fn blank_and_format() {
+        assert_eq!(blank(true, blank_type::MINIMAL)[..2], [0xA1, 0x11]);
+        assert_eq!(format_unit(), [0x04, 0x11, 0, 0, 0, 0]);
+        assert_eq!(
+            format_parameters(true, 0x0102_0304, 0x31, 0, 0x00AB_CDEF),
+            [0, 2, 0, 8, 1, 2, 3, 4, 0x31 << 2, 0xAB, 0xCD, 0xEF]
+        );
     }
 
     #[test]

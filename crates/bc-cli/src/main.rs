@@ -59,6 +59,30 @@ enum Cmd {
         #[arg(long)]
         drive: Option<String>,
     },
+    /// Erase a CD-RW or DVD-RW (also formats DVD+RW, BD-RE and DVD-RAM). Shows the plan unless --yes is given
+    Erase {
+        #[arg(long)]
+        drive: Option<String>,
+        /// Erase every sector instead of a quick erase
+        #[arg(long)]
+        full: bool,
+        /// Actually erase; without it the plan is only printed
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Format a BD-RE, DVD+RW or DVD-RAM (also erases CD-RW and DVD-RW). Shows the plan unless --yes is given
+    Format {
+        #[arg(long)]
+        drive: Option<String>,
+        /// BD-RE: certify every sector (takes hours)
+        #[arg(long)]
+        full: bool,
+        /// BD-RE: format without spare areas, for the most capacity
+        #[arg(long)]
+        no_spare: bool,
+        #[arg(long)]
+        yes: bool,
+    },
     /// Print the SHA-256 of an image file, or of the disc in a drive
     Checksum {
         /// An image file, or a drive such as E: or /dev/sr0
@@ -82,6 +106,13 @@ fn main() -> Result<()> {
         } => burn_image(&image, &resolve(drive)?, speed, !no_verify, !no_finalize),
         Cmd::ReadImage { output, drive } => read_image(&output, &resolve(drive)?),
         Cmd::Checksum { target } => checksum(&target),
+        Cmd::Erase { drive, full, yes } => erase(&resolve(drive)?, full, true, yes),
+        Cmd::Format {
+            drive,
+            full,
+            no_spare,
+            yes,
+        } => erase(&resolve(drive)?, full, !no_spare, yes),
         Cmd::LockTest { drive } => {
             let mut d = Drive::open(&resolve(drive)?)?;
             let t = d.transport();
@@ -180,6 +211,23 @@ SHA-256 {}", s.sectors, output.display(), s.sha256);
             Err(e.into())
         }
     }
+}
+
+fn erase(drive: &str, full: bool, spare_areas: bool, yes: bool) -> Result<()> {
+    use bc_burn::erase::{self, EraseMode};
+    let mut d = Drive::open(drive).with_context(|| format!("opening {drive}"))?;
+    let mode = if full { EraseMode::Full } else { EraseMode::Quick };
+    let plan = erase::plan(&mut d, mode, spare_areas)?;
+    println!("{}
+Expected time: {}", plan.description, plan.estimate);
+    if !yes {
+        println!("Nothing was changed. Run again with --yes to erase the disc in {drive}.");
+        return Ok(());
+    }
+    erase::erase(&mut d, &plan, &AtomicBool::new(false), &mut printer())?;
+    println!("
+The disc is empty.");
+    Ok(())
 }
 
 fn checksum(target: &str) -> Result<()> {

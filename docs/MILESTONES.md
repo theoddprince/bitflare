@@ -9,8 +9,8 @@ Status: ✅ done · 🚧 in progress · ⏳ not started
 | # | Milestone | Version | Status |
 |---|---|---|---|
 | 1 | [Disc Images](#m1-disc-images) | 0.2.0 | ✅ |
-| 2 | [Erase and Format](#m2-erase-and-format) | 0.3.0 | 🚧 |
-| 3 | [CD and DVD-R burning, ISO 9660 / Joliet](#m3-cd-and-dvd-r-burning-iso-9660--joliet) | 0.4.0 | ⏳ |
+| 2 | [Erase and Format](#m2-erase-and-format) | 0.3.0 | ✅ |
+| 3 | [CD and DVD-R burning, ISO 9660 / Joliet](#m3-cd-and-dvd-r-burning-iso-9660--joliet) | 0.4.0 | 🚧 |
 | 4 | [Audio CD](#m4-audio-cd) | 0.5.0 | ⏳ |
 | 5 | [Rip Audio CD](#m5-rip-audio-cd) | 0.6.0 | ⏳ |
 | 6 | [Copy Disc](#m6-copy-disc) | 0.7.0 | ⏳ |
@@ -44,13 +44,16 @@ Browsing image contents needs an ISO 9660 reader (M3).
 
 Make rewritable media reusable. Replaces the "Erase Disc" placeholder page.
 
-- [ ] CDBs: BLANK (A1h), FORMAT UNIT (04h), READ FORMAT CAPACITIES (23h).
-- [ ] Quick and full erase for CD-RW and DVD-RW.
-- [ ] Format and quick-reformat for DVD+RW and BD-RE (with and without spare areas on BD-RE).
-- [ ] Progress from the drive's sense-key progress indicator.
-- [ ] The burn flow offers to format an unformatted BD-RE / DVD+RW instead of refusing it.
-- [ ] CLI: `erase`, `format`.
-- [ ] GUI: Erase Disc page showing media type and state, with a confirmation step.
+- [x] CDBs: BLANK (A1h), FORMAT UNIT (04h), READ FORMAT CAPACITIES (23h), REQUEST SENSE (03h).
+- [x] Quick and full erase for CD-RW and DVD-RW.
+- [x] Format and quick-reformat for DVD+RW, DVD-RAM and BD-RE (with and without spare areas, quick or with full certification on BD-RE).
+- [x] Progress from the drive's sense-key progress indicator.
+- [x] An unformatted BD-RE / DVD+RW is no longer a dead end: the burn hint and error point to the Erase Disc page and `bitflare-cli format`.
+- [x] CLI: `erase`, `format`. Both print the plan and change nothing unless `--yes` is given.
+- [x] GUI: Erase Disc page showing media type and state, with a confirmation step.
+
+Hardware check still to do: erase a CD-RW / DVD-RW and format a BD-RE and DVD+RW on a real
+drive. The format type and subtype choices follow MMC-6 and are covered by mock tests only.
 
 ## M3: CD and DVD-R burning, ISO 9660 / Joliet
 

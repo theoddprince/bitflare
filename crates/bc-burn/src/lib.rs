@@ -4,7 +4,9 @@
 //! These take plain sequential WRITE(10) without a write-parameters mode page.
 //!
 //! [`read`] does the reverse: it reads a data disc into an image file.
+//! [`erase`] blanks and formats rewritable media.
 
+pub mod erase;
 pub mod read;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,6 +57,7 @@ pub enum Phase {
     Closing,
     Verifying,
     Reading,
+    Erasing,
 }
 
 impl Phase {
@@ -66,6 +69,7 @@ impl Phase {
             Phase::Closing => "Closing and finalizing disc",
             Phase::Verifying => "Verifying",
             Phase::Reading => "Reading disc",
+            Phase::Erasing => "Erasing",
         }
     }
 }
@@ -143,7 +147,10 @@ pub fn inspect_target(drive: &mut Drive) -> Result<Target> {
         }
         Recording::Overwrite => {
             let cap = drive.capacity().map_err(|_| {
-                BurnError::Media(format!("The {} is not formatted. Format it first.", profile.name()))
+                BurnError::Media(format!(
+                    "The {} is not formatted. Format it on the Erase Disc page (or with `bitflare-cli format`) first.",
+                    profile.name()
+                ))
             })?;
             Ok(Target {
                 profile,

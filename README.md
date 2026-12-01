@@ -111,6 +111,12 @@
 - **SHA-256 checksums** of image files and of discs, so you can prove a copy is identical.
 - **Streaming:** images and burns are produced on the fly from your files. A 50 GB compilation never needs 50 GB of temporary space.
 
+### Erase Disc
+
+- **Quick or full erase** of CD-RW and DVD-RW.
+- **Formatting** of DVD+RW, DVD-RAM and BD-RE. A BD-RE can keep its spare areas, so the drive can replace worn sectors, or skip them for the most capacity.
+- Shows what will happen and roughly how long it takes, and asks for confirmation before anything is erased. Progress comes from the drive itself.
+
 ### Drive & Disc Info
 
 <img src="docs/screenshots/drive-info.png" alt="Drive & Disc Info: the drive's model, firmware, the CD, DVD and Blu-ray media it reads and writes, audio extraction features, and the inserted blank BD-R with its free space and supported write speeds" width="100%">
@@ -145,8 +151,8 @@ Bitflare is in early alpha. The sidebar already shows every module, and the ones
 | Save as Image (`.iso`) | ✅ Available |
 | Drive & Disc Info | ✅ Available |
 | Disc Images: burn ISO and single-track BIN/CUE, create ISO from disc, checksums | ✅ Available |
-| Erase and format rewritable media | ⏳ Next |
-| CD and DVD-R burning, ISO 9660 / Joliet | ⏳ Planned |
+| Erase and format rewritable media | ✅ Available |
+| CD and DVD-R burning, ISO 9660 / Joliet | ⏳ Next |
 | Audio CD (WAV, FLAC, MP3, CD-Text) | ⏳ Planned |
 | Rip Audio CD (secure mode, AccurateRip, FLAC) | ⏳ Planned |
 | Copy Disc (1:1 CD, DVD, Blu-ray) | ⏳ Planned |
@@ -172,6 +178,9 @@ bitflare-cli burn-image --speed 4 backup.iso                    # burn an .iso o
 bitflare-cli read-image disc.iso                                # save a data disc as an .iso
 bitflare-cli checksum disc.iso                                  # SHA-256 of an image file...
 bitflare-cli checksum F:                                        # ...or of the disc in a drive
+bitflare-cli erase --full F:                                    # show what a full erase would do...
+bitflare-cli erase --full --yes F:                              # ...and do it
+bitflare-cli format --no-spare --yes F:                         # format a BD-RE for maximum capacity
 bitflare-cli eject F:
 bitflare-cli lock-test F:                            # check exclusive drive access (writes nothing)
 ```

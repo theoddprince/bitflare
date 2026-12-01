@@ -98,6 +98,13 @@ impl JobUi {
         self.push();
     }
 
+    /// Progress for jobs that only know a fraction, such as erasing.
+    fn fraction(&mut self, done: u64, total: u64) {
+        self.view.fraction = if total == 0 { 0.0 } else { done as f32 / total as f32 };
+        self.view.detail = format!("{:.0}% · {} elapsed", self.view.fraction * 100.0, duration_text(self.started.elapsed().as_secs()));
+        self.push();
+    }
+
     fn finish(self, ok: bool, message: String, can_eject: bool) {
         let state = self.state.clone();
         let elapsed = duration_text(self.started.elapsed().as_secs());
@@ -127,6 +134,7 @@ pub fn begin(ui: &AppWindow, state: &Shared, title: &str, is_burn: bool) -> Arc<
         s.job_log.clear();
     }
     ui.set_job_is_burn(is_burn);
+    ui.set_job_is_erase(false);
     ui.set_job_copy_feedback("".into());
     set_busy(ui, state, true, title);
     ui.set_job_title(title.into());
@@ -354,6 +362,38 @@ pub fn run_checksum_image(weak: Weak<AppWindow>, state: Shared, cancel: Arc<Atom
             }
             Ok(None) => job.finish(false, "Checksum was cancelled.".into(), false),
             Err(e) => job.finish(false, format!("Could not read the image: {e}"), false),
+        }
+    });
+}
+
+/// Erases or formats the disc in `dev` according to a plan the user confirmed.
+pub fn run_erase(weak: Weak<AppWindow>, state: Shared, cancel: Arc<AtomicBool>, dev: DevicePath, plan: bc_burn::erase::ErasePlan) {
+    std::thread::spawn(move || {
+        let mut job = JobUi::new(weak, state);
+        let mut drive = match bc_drive::Drive::open(&dev.path) {
+            Ok(d) => d,
+            Err(e) => return job.finish(false, format!("Cannot open drive {}: {e}", dev.label), false),
+        };
+        let mut started = false;
+        let result = bc_burn::erase::erase(&mut drive, &plan, &cancel, &mut |e| match e {
+            Event::Phase(p) => {
+                if p == bc_burn::Phase::Erasing {
+                    started = true;
+                    job.log("The drive is erasing; this cannot be interrupted.");
+                }
+                job.phase(p.label(), 0);
+            }
+            Event::Progress { done, total } => job.fraction(done, total),
+            Event::Log(l) => job.log(l),
+        });
+        drop(drive);
+        match result {
+            Ok(()) => job.finish(true, format!("The {} is erased and ready to use.", plan.profile.name()), true),
+            Err(BurnError::Cancelled) if !started => job.finish(false, "Cancelled before anything was erased.".into(), false),
+            Err(e) => {
+                job.log(format!("Error: {e}"));
+                job.finish(false, e.to_string(), false);
+            }
         }
     });
 }
