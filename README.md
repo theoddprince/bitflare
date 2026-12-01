@@ -177,7 +177,7 @@ Bitflare is in early alpha. Every module in the sidebar works; what remains is p
 | Audio CD (WAV, FLAC, MP3, Ogg; audio BIN/CUE) | ✅ Available |
 | Rip Audio CD (secure mode, AccurateRip, FLAC) | ✅ Available |
 | Copy Disc (1:1 data discs, audio and mixed-mode CDs) | ✅ Available |
-| macOS drive support | ⏳ Next |
+| macOS drive support (IOKit) | ✅ Available, untested on a Mac |
 | Installers (MSI, `.dmg`, AppImage, `.deb`) | ⏳ Planned |
 
 The detailed plan, with a checklist per milestone, is in [docs/MILESTONES.md](docs/MILESTONES.md).
@@ -233,7 +233,7 @@ cargo build --release
 |---|---|
 | **Windows 10/11** | Builds as-is with the MSVC toolchain. Burning normally works without administrator rights; if a drive refuses access, start Bitflare with **Run as administrator**. |
 | **Linux** | The drive engine (SG_IO on `/dev/sr*`) builds and is tested in CI. Add your user to the `cdrom` (or `optical`) group for drive access. The desktop app needs the usual Slint dependencies (`libfontconfig1-dev`, `libxkbcommon-dev`). |
-| **macOS** | The app builds, but the IOKit drive backend is not implemented yet, so no drives are listed. |
+| **macOS** | Drives are driven through IOKit (`SCSITaskDeviceInterface`). macOS only allows this with exclusive access, so Bitflare unmounts the inserted disc while it uses the drive and mounts it again afterwards; press refresh after changing discs. The macOS backend has not been tested on a Mac yet. |
 
 Tips for a good burn:
 
@@ -245,7 +245,7 @@ Tips for a good burn:
 
 ```text
 crates/bc-scsi    raw MMC/SCSI access: CDB builders, sense decoding, the DriveTransport trait,
-                  backends for Windows (SPTI) and Linux (SG_IO), and a mock transport for tests
+                  backends for Windows (SPTI), Linux (SG_IO) and macOS (IOKit), and a mock transport
 crates/bc-drive   typed drive queries: inquiry, media profiles, disc and track information,
                   TOC, capabilities, write speeds, copy-protection flags
 crates/bc-fs      the UDF 2.50 and ISO 9660 + Joliet builders, an ISO 9660 reader, cue sheets,

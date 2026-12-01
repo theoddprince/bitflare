@@ -1254,8 +1254,9 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     // Poll for disc insertion/removal so the UI stays current without a manual refresh.
+    // Not on macOS: every drive access there takes exclusive access, which unmounts the disc.
     let poll = slint::Timer::default();
-    {
+    if !cfg!(target_os = "macos") {
         let (w, s) = (ui.as_weak(), state.clone());
         poll.start(slint::TimerMode::Repeated, Duration::from_secs(3), move || {
             let (dev, known, busy) = {

@@ -14,8 +14,8 @@ Status: ✅ done · 🚧 in progress · ⏳ not started
 | 4 | [Audio CD](#m4-audio-cd) | 0.5.0 | ✅ |
 | 5 | [Rip Audio CD](#m5-rip-audio-cd) | 0.6.0 | ✅ |
 | 6 | [Copy Disc](#m6-copy-disc) | 0.7.0 | ✅ |
-| 7 | [macOS drive support](#m7-macos-drive-support) | 0.8.0 | 🚧 |
-| 8 | [Installers and 1.0](#m8-installers-and-10) | 1.0.0 | ⏳ |
+| 7 | [macOS drive support](#m7-macos-drive-support) | 0.8.0 | ✅ (untested on a Mac) |
+| 8 | [Installers and 1.0](#m8-installers-and-10) | 1.0.0 | 🚧 |
 
 ---
 
@@ -129,8 +129,14 @@ Untested on hardware.
 
 ## M7: macOS drive support
 
-- [ ] IOKit backend (`SCSITaskDeviceInterface`) for enumerate, open and execute, with exclusive access.
-- [ ] CI runs the drive engine tests on macOS against the mock transport (already in place) and builds the app.
+- [x] IOKit backend (`SCSITaskDeviceInterface`) for enumerate, open and execute, with exclusive
+      access; the disc is unmounted with `diskutil` when needed and mounted again on close.
+- [x] CI runs the drive engine tests on macOS against the mock transport and builds the app.
+
+Interface IDs and vtable layouts are copied from Apple's published `SCSITaskLib.h`. The code
+type-checks for `aarch64-apple-darwin` and `x86_64-apple-darwin`, but has never run on a Mac:
+the first test there should be `bitflare-cli drives` and `bitflare-cli info`. The disc-change
+poller is off on macOS, since each drive access unmounts the disc.
 
 ## M8: Installers and 1.0
 
