@@ -669,23 +669,8 @@ pub fn author(episodes: &[PathBuf], out: &Path, opts: &AuthorOptions, cancel: &A
         fs::write(bdmv_dir.join("PLAYLIST").join(format!("{name}.mpls")), mpls)?;
         on(Progress::Log(format!("Menu \"{title}\" with {n} episode buttons")));
     }
-    let mut objects: Vec<MovieObject> = (0..n)
-        .map(|i| {
-            let mut commands = vec![Command::PlayPlaylist(i + 1)];
-            if i + 1 < n {
-                commands.push(Command::JumpTitle(i + 2));
-            } else if opts.menu {
-                commands.push(Command::JumpObject(n));
-            }
-            MovieObject { resume_intention: true, menu_call_mask: false, title_search_mask: false, commands }
-        })
-        .collect();
-    if opts.menu {
-        objects.push(MovieObject { resume_intention: false, menu_call_mask: true, title_search_mask: true, commands: vec![Command::PlayPlaylist(n + 1)] });
-    }
+    let (objects, first, titles) = navigation(n, opts.menu);
     let mobj = bdmv::movie_objects(&objects);
-    let titles: Vec<IndexEntry> = (0..n).map(|i| IndexEntry { object: i as u16, interactive: false }).collect();
-    let first = if opts.menu { IndexEntry { object: n as u16, interactive: true } } else { IndexEntry { object: 0, interactive: false } };
     let index = bdmv::index(first, first, &titles);
     fs::write(bdmv_dir.join("MovieObject.bdmv"), &mobj)?;
     fs::write(bdmv_dir.join("index.bdmv"), &index)?;
@@ -826,6 +811,34 @@ fn ac3_kbps(frame: &[u8]) -> Option<u32> {
     RATES.get((frame[4] & 0x3F) as usize >> 1).copied()
 }
 
+/// Movie objects, the First Play / Top Menu entry and the title entries for `n` episodes.
+///
+/// Objects 0..n play the episodes, each jumping to the next title. Object n is the disc's
+/// entry point, never a title itself: the episode menu, or without one an object that jumps
+/// to title 1. Pointing First Play and Top Menu straight at the first title's own object is
+/// valid on paper and plays in VLC, but Sony players refuse such a disc as unreadable.
+fn navigation(n: u32, menu: bool) -> (Vec<MovieObject>, IndexEntry, Vec<IndexEntry>) {
+    let mut objects: Vec<MovieObject> = (0..n)
+        .map(|i| {
+            let mut commands = vec![Command::PlayPlaylist(i + 1)];
+            if i + 1 < n {
+                commands.push(Command::JumpTitle(i + 2));
+            } else if menu {
+                commands.push(Command::JumpObject(n));
+            }
+            MovieObject { resume_intention: true, menu_call_mask: false, title_search_mask: false, commands }
+        })
+        .collect();
+    let entry = if menu {
+        Command::PlayPlaylist(n + 1)
+    } else {
+        Command::JumpTitle(1)
+    };
+    objects.push(MovieObject { resume_intention: false, menu_call_mask: true, title_search_mask: true, commands: vec![entry] });
+    let titles = (0..n).map(|i| IndexEntry { object: i as u16, interactive: false }).collect();
+    (objects, IndexEntry { object: n as u16, interactive: menu }, titles)
+}
+
 /// Reads an MKV's header (and the first audio frames) and works out how it goes on a Blu-ray.
 pub fn analyze(path: &Path) -> Result<EpisodeInfo> {
     let mut m = MkvReader::open(path)?;
@@ -907,6 +920,28 @@ pub fn analyze(path: &Path) -> Result<EpisodeInfo> {
 #[cfg(test)]
 mod tests {
     use super::series_title;
+
+    #[test]
+    fn discs_start_from_their_own_object_with_or_without_a_menu() {
+        use crate::bdmv::Command;
+        for menu in [false, true] {
+            let (objects, first, titles) = super::navigation(1, menu);
+            assert_eq!(objects.len(), 2, "menu: {menu}");
+            assert_eq!(titles.len(), 1);
+            assert_eq!(titles[0].object, 0);
+            // First Play and Top Menu never point at the movie's own title object.
+            assert_eq!(first.object, 1);
+            assert_eq!(first.interactive, menu);
+            assert_eq!(objects[0].commands[0], Command::PlayPlaylist(1));
+        }
+        let (objects, _, _) = super::navigation(1, false);
+        assert_eq!(objects[1].commands, vec![Command::JumpTitle(1)]);
+        assert_eq!(objects[0].commands.len(), 1, "a single movie just ends");
+        let (objects, _, _) = super::navigation(2, true);
+        assert_eq!(objects[0].commands, vec![Command::PlayPlaylist(1), Command::JumpTitle(2)]);
+        assert_eq!(objects[1].commands, vec![Command::PlayPlaylist(2), Command::JumpObject(2)]);
+        assert_eq!(objects[2].commands, vec![Command::PlayPlaylist(3)]);
+    }
 
     #[test]
     fn ac3_bitrates() {
