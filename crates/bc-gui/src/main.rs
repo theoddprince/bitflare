@@ -1215,10 +1215,29 @@ fn main() -> Result<(), slint::PlatformError> {
                 let st = s.lock().unwrap();
                 (st.bd_files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(), bd_options(&ui, &st))
             };
-            let name: String = opts.title.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
-            let out = dir.join(if name.trim().is_empty() { "Blu-ray".to_string() } else { name.trim().to_string() });
+            let out = dir.join(jobs::name_from_title(&opts.title, "Blu-ray"));
             let cancel = jobs::begin(&ui, &s, "Making Blu-ray folder", false);
             jobs::run_bluray(ui.as_weak(), s.clone(), cancel, files, opts, jobs::BlurayTarget::Folder(out));
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_bd_save_usb(move || {
+            let Some(ui) = w.upgrade() else { return };
+            let Some(dir) = rfd::FileDialog::new().set_title("Choose the USB stick (or a folder on it)").pick_folder() else { return };
+            if jobs::is_fat(&dir) {
+                ui.set_status_text(
+                    "That drive is FAT32, which cannot hold a file over 4 GB. Format the stick as exFAT (most Blu-ray players read it) and try again."
+                        .into(),
+                );
+                return;
+            }
+            let (files, opts) = {
+                let st = s.lock().unwrap();
+                (st.bd_files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(), bd_options(&ui, &st))
+            };
+            let cancel = jobs::begin(&ui, &s, "Making the video for USB", false);
+            jobs::run_bluray(ui.as_weak(), s.clone(), cancel, files, opts, jobs::BlurayTarget::Usb(dir));
         });
     }
     {

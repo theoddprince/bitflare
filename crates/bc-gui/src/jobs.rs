@@ -691,8 +691,77 @@ fn finish_ref(job: &mut JobUi, ok: bool, message: String, can_eject: bool) {
 pub enum BlurayTarget {
     /// Keep the BDMV folder here.
     Folder(PathBuf),
+    /// Author into a working folder on the same drive, then keep only the playable `.m2ts`
+    /// files here, named after the title: what a Blu-ray player opens from a USB stick.
+    Usb(PathBuf),
     /// Author into a temporary folder, then burn it to the disc in `dev`.
     Burn { dev: DevicePath, settings: BurnSettings },
+}
+
+/// A file or folder name made from a disc title: letters, digits, spaces and hyphens.
+pub fn name_from_title(title: &str, fallback: &str) -> String {
+    let name: String = title.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
+    if name.trim().is_empty() { fallback.to_string() } else { name.trim().to_string() }
+}
+
+/// True when `dir` is on a FAT or FAT32 volume, which cannot hold files of 4 GB or more.
+#[cfg(windows)]
+pub fn is_fat(dir: &std::path::Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetVolumePathNameW(file: *const u16, root: *mut u16, len: u32) -> i32;
+        fn GetVolumeInformationW(
+            root: *const u16,
+            name: *mut u16,
+            name_len: u32,
+            serial: *mut u32,
+            max_component: *mut u32,
+            flags: *mut u32,
+            fs_name: *mut u16,
+            fs_name_len: u32,
+        ) -> i32;
+    }
+    let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let mut root = [0u16; 261];
+    let mut fs = [0u16; 32];
+    // SAFETY: both buffers are writable for the lengths passed; `path` is NUL-terminated.
+    let ok = unsafe {
+        GetVolumePathNameW(path.as_ptr(), root.as_mut_ptr(), root.len() as u32) != 0
+            && GetVolumeInformationW(root.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), fs.as_mut_ptr(), fs.len() as u32) != 0
+    };
+    let end = fs.iter().position(|&c| c == 0).unwrap_or(fs.len());
+    // "FAT" and "FAT32"; exFAT has no such limit.
+    ok && String::from_utf16_lossy(&fs[..end]).to_ascii_uppercase().starts_with("FAT")
+}
+
+#[cfg(not(windows))]
+pub fn is_fat(_dir: &std::path::Path) -> bool {
+    false
+}
+
+/// Moves each episode's clip out of the authored folder `out` into `dir`, as "Title.m2ts"
+/// (one file) or "Title - 01.m2ts"… (several); never overwrites. Returns the files written.
+fn export_usb(out: &std::path::Path, dir: &std::path::Path, title: &str, count: usize) -> std::io::Result<Vec<PathBuf>> {
+    let base = name_from_title(title, "Blu-ray");
+    let width = count.to_string().len().max(2);
+    let mut written = Vec::new();
+    for i in 0..count {
+        let src = out.join("BDMV").join("STREAM").join(format!("{:05}.m2ts", i + 1));
+        let stem = if count == 1 { base.clone() } else { format!("{base} - {:0width$}", i + 1) };
+        let mut dst = dir.join(format!("{stem}.m2ts"));
+        let mut n = 2;
+        while dst.exists() {
+            dst = dir.join(format!("{stem} ({n}).m2ts"));
+            n += 1;
+        }
+        // Same drive, so normally an instant rename; copy if the drive refuses it.
+        if std::fs::rename(&src, &dst).is_err() {
+            std::fs::copy(&src, &dst)?;
+        }
+        written.push(dst);
+    }
+    Ok(written)
 }
 
 /// Authors a Blu-ray from MKV episodes, then saves or burns it.
@@ -709,6 +778,7 @@ pub fn run_bluray(
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
         let (out, staging) = match &target {
             BlurayTarget::Folder(p) => (p.clone(), false),
+            BlurayTarget::Usb(dir) => (dir.join(format!(".bitflare-usb-{stamp}")), true),
             BlurayTarget::Burn { .. } => (std::env::temp_dir().join(format!("bitflare-bluray-{stamp}")), true),
         };
         let cleanup = |out: &PathBuf| {
@@ -754,8 +824,34 @@ pub fn run_bluray(
                 }
             };
         }
-        let BlurayTarget::Burn { dev, settings } = target else {
-            return job.finish(true, format!("Blu-ray folder saved to {}. Open it in VLC to check it, or burn it later.", out.display()), false);
+        let (dev, settings) = match target {
+            BlurayTarget::Folder(_) => {
+                return job.finish(true, format!("Blu-ray folder saved to {}. Open it in VLC to check it, or burn it later.", out.display()), false);
+            }
+            BlurayTarget::Usb(dir) => {
+                job.phase("Copying the video to the USB stick", 0);
+                let result = export_usb(&out, &dir, &opts.title, files.len());
+                cleanup(&out);
+                return match result {
+                    Ok(written) => {
+                        for f in &written {
+                            job.log(format!("Saved {}", f.display()));
+                        }
+                        let names: Vec<String> = written.iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
+                        let what = if names.len() == 1 { names[0].clone() } else { format!("{} videos", names.len()) };
+                        job.finish(
+                            true,
+                            format!("Saved {what} to {}. Plug the stick into your player and open it from its USB or Video section.", dir.display()),
+                            false,
+                        )
+                    }
+                    Err(e) => {
+                        job.log(format!("Error: {e}"));
+                        job.finish(false, format!("Could not save the video to {}: {e}", dir.display()), false)
+                    }
+                };
+            }
+            BlurayTarget::Burn { dev, settings } => (dev, settings),
         };
         job.phase("Building the disc file system", 0);
         let label: String = opts.title.chars().filter(|c| !c.is_control()).take(30).collect();
@@ -798,4 +894,55 @@ pub fn run_bluray(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn authored(clips: usize) -> PathBuf {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("bitflare-usb-test-{stamp}"));
+        let stream = root.join("out").join("BDMV").join("STREAM");
+        std::fs::create_dir_all(&stream).unwrap();
+        std::fs::create_dir_all(root.join("stick")).unwrap();
+        for i in 1..=clips + 1 {
+            // The extra clip stands for the menu, which must stay behind.
+            std::fs::write(stream.join(format!("{i:05}.m2ts")), format!("clip {i}")).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn usb_export_names_a_single_movie_after_its_title() {
+        let root = authored(1);
+        let written = export_usb(&root.join("out"), &root.join("stick"), "First Blood: 1982", 1).unwrap();
+        assert_eq!(written, vec![root.join("stick").join("First Blood_ 1982.m2ts")]);
+        assert_eq!(std::fs::read_to_string(&written[0]).unwrap(), "clip 1");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn usb_export_numbers_episodes_and_never_overwrites() {
+        let root = authored(2);
+        let stick = root.join("stick");
+        std::fs::write(stick.join("Show - 01.m2ts"), "older").unwrap();
+        let written = export_usb(&root.join("out"), &stick, "Show", 2).unwrap();
+        assert_eq!(written, vec![stick.join("Show - 01 (2).m2ts"), stick.join("Show - 02.m2ts")]);
+        assert_eq!(std::fs::read_to_string(stick.join("Show - 01.m2ts")).unwrap(), "older");
+        assert!(!stick.join("Show - 03.m2ts").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn untitled_discs_get_a_fallback_name() {
+        assert_eq!(name_from_title("  ", "Blu-ray"), "Blu-ray");
+        assert_eq!(name_from_title("A/B", "Blu-ray"), "A_B");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_system_drive_is_not_fat() {
+        assert!(!is_fat(&std::env::temp_dir()));
+    }
 }
