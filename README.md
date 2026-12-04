@@ -125,7 +125,7 @@
 - **MKV episodes to a Blu-ray** that a standalone player (for example a Sony BDP-S1700) can play. H.264 video is kept as it is; AAC audio becomes PCM, AC3 audio and PGS subtitles are copied, and text subtitles become Blu-ray subtitles, in every language the files carry, with Arabic, Hindi and Thai shaped correctly.
 - **HEVC, AV1, VP9 and 10-bit video are re-encoded** to Blu-ray H.264 with FFmpeg, on the graphics card when there is one (NVIDIA, Intel, AMD; otherwise the CPU), at a bitrate that fills the disc. DTS, E-AC3, Opus and FLAC audio become AC3, ASS subtitles become text. On Windows, Bitflare downloads a checksum-verified FFmpeg the first time it is needed.
 - **Episode menu** with a button per episode, laid out to fit the screen however many episodes there are; each episode plays on into the next, and chapters every 5 minutes let you skip.
-- **Pick the subtitle languages** and see the size against a BD-25 or BD-50 before you start. **Save Blu-ray Folder** to try it in VLC first, or **Burn Blu-ray** in one step.
+- **Pick the subtitle languages** and see the size against a BD-25 or BD-50 before you start. **Save Blu-ray Folder** to try it in VLC first, **Save to USB** to play the movie from a stick on your player, or **Burn Blu-ray** in one step.
 
 ### Rip Audio CD
 
@@ -170,7 +170,7 @@
 
 ## Roadmap
 
-Bitflare is in beta (0.11). Every module works and has automated tests against a simulated drive; burning BD-R and reading discs are proven on real hardware, and the remaining write paths (CD, DVD-R, audio CD, erase, copy) and the macOS backend need testing on real drives and media before 1.0.
+Bitflare is in beta (0.12). Every module works and has automated tests against a simulated drive; burning BD-R and reading discs are proven on real hardware, and the remaining write paths (CD, DVD-R, audio CD, erase, copy) and the macOS backend need testing on real drives and media before 1.0.
 
 | Module | Status |
 |---|---|
