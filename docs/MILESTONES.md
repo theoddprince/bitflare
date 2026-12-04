@@ -16,7 +16,7 @@ Status: ✅ done · 🚧 in progress · ⏳ not started
 | 6 | [Copy Disc](#m6-copy-disc) | 0.7.0 | ✅ |
 | 7 | [macOS drive support](#m7-macos-drive-support) | 0.8.0 | ✅ (untested on a Mac) |
 | 8 | [Installers and 1.0](#m8-installers-and-10) | 0.9.0 | ✅ (1.0 after hardware testing) |
-| 9 | [Blu-ray Video](#m9-blu-ray-video) | 0.10.0, 0.11.0, 0.11.1 | ✅ |
+| 9 | [Blu-ray Video](#m9-blu-ray-video) | 0.10.0, 0.11.0, 0.11.1, 0.12.0 | ✅ |
 
 ---
 
@@ -185,6 +185,13 @@ unchanged; most players accept that, but only a real player can confirm it.
 picks its column count and button size so every button stays inside the TV-safe area for
 any number of episodes (before, more than 24 ran off the bottom of the screen);
 `bitflare-cli rebuild-menu` redraws the menu of an existing Blu-ray folder.
+
+0.12.0: a single 4K HEVC movie burned without the episode menu was refused by the Sony
+("cannot read the disc") while the same movie with the menu played. Discs without a menu
+pointed First Play and Top Menu straight at the movie's own title; they now start from a
+separate entry object that jumps to title 1 (a burn confirming the fix on the Sony is still
+to come). **Save to USB** keeps only the playable `.m2ts` files, named after the title, on a
+USB stick, which the Sony plays; FAT32 sticks are refused before any conversion.
 
 ## Before 1.0: hardware test checklist
 
