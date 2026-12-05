@@ -16,7 +16,7 @@ Status: ✅ done · 🚧 in progress · ⏳ not started
 | 6 | [Copy Disc](#m6-copy-disc) | 0.7.0 | ✅ |
 | 7 | [macOS drive support](#m7-macos-drive-support) | 0.8.0 | ✅ (untested on a Mac) |
 | 8 | [Installers and 1.0](#m8-installers-and-10) | 0.9.0 | ✅ (1.0 after hardware testing) |
-| 9 | [Blu-ray Video](#m9-blu-ray-video) | 0.10.0, 0.11.0, 0.11.1, 0.12.0 | ✅ |
+| 9 | [Blu-ray Video](#m9-blu-ray-video) | 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.12.1 | ✅ |
 
 ---
 
@@ -192,6 +192,11 @@ pointed First Play and Top Menu straight at the movie's own title; they now star
 separate entry object that jumps to title 1 (a burn confirming the fix on the Sony is still
 to come). **Save to USB** keeps only the playable `.m2ts` files, named after the title, on a
 USB stick, which the Sony plays; FAT32 sticks are refused before any conversion.
+
+0.12.1: the progress bar stayed at 0% while a 4K HEVC movie was re-encoded, because FFmpeg 8
+reports no output time when subtitle streams are copied; progress now counts frames instead.
+NVENC was never chosen on an RTX 4070 Ti SUPER (driver 616.92), which rejects `-refs` next to
+`-level`; without `-refs` the encode still meets level 4.1 with 4 reference frames.
 
 ## Before 1.0: hardware test checklist
 
