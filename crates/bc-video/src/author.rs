@@ -593,7 +593,7 @@ pub fn author(episodes: &[PathBuf], out: &Path, opts: &AuthorOptions, cancel: &A
             let args = ffmpeg::prepare_args(ff.encoder, src, &temp, &info.plan, kbps, info.fps.unwrap_or(24.0));
             let started = std::time::Instant::now();
             let seconds = info.seconds.max(1.0);
-            let r = ffmpeg::run(&ff.path, &args, cancel, &mut |s| {
+            let r = ffmpeg::run(&ff.path, &args, Some(info.fps.unwrap_or(24.0)), cancel, &mut |s| {
                 on(Progress::Fraction { done: done_before + (prep_share * (s / seconds).min(1.0)) as u64, total });
             });
             if let Err(e) = r {
