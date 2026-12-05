@@ -209,7 +209,9 @@ pub fn video_args(encoder: Encoder, kbps: u32, gop: u32) -> Vec<String> {
     let mut a: Vec<String> = match encoder {
         Encoder::Nvenc => vec![
             "-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-profile:v", "high", "-level:v", "4.1", "-rc", "vbr", "-multipass", "qres",
-            "-bf", "3", "-b_ref_mode", "disabled", "-refs", "4",
+            // No -refs: recent NVIDIA drivers reject it next to -level ("Invalid Level"), which
+            // made the encoder test fail; level 4.1 at 1080p already limits references to 4.
+            "-bf", "3", "-b_ref_mode", "disabled",
         ]
         .into_iter()
         .map(String::from)
@@ -290,14 +292,20 @@ pub fn prepare_args(encoder: Encoder, src: &Path, dst: &Path, plan: &Plan, kbps:
     a
 }
 
-/// Seconds of output written, from one line of `-progress` output.
-pub fn parse_progress(line: &str) -> Option<f64> {
-    let v = line.strip_prefix("out_time_us=").or_else(|| line.strip_prefix("out_time_ms="))?;
-    v.trim().parse::<i64>().ok().filter(|&us| us >= 0).map(|us| us as f64 / 1e6)
+/// Seconds of output written, from one line of `-progress` output. `out_time` is N/A in some
+/// FFmpeg builds for the whole run (FFmpeg 8 with copied subtitle streams), so `frame=` divided
+/// by `fps` counts too when `fps` is known.
+pub fn parse_progress(line: &str, fps: Option<f64>) -> Option<f64> {
+    if let Some(v) = line.strip_prefix("out_time_us=").or_else(|| line.strip_prefix("out_time_ms=")) {
+        return v.trim().parse::<i64>().ok().filter(|&us| us >= 0).map(|us| us as f64 / 1e6);
+    }
+    let fps = fps.filter(|f| *f > 0.0)?;
+    line.strip_prefix("frame=")?.trim().parse::<u64>().ok().map(|n| n as f64 / fps)
 }
 
-/// Runs FFmpeg with `args`; `progress` gets seconds of output done. Killed on cancel.
-pub fn run(path: &Path, args: &[String], cancel: &AtomicBool, progress: &mut dyn FnMut(f64)) -> Result<(), String> {
+/// Runs FFmpeg with `args`; `progress` gets seconds of output done, never going backwards.
+/// `fps` is the output frame rate, used when FFmpeg reports frames but no time. Killed on cancel.
+pub fn run(path: &Path, args: &[String], fps: Option<f64>, cancel: &AtomicBool, progress: &mut dyn FnMut(f64)) -> Result<(), String> {
     let mut child = command(path)
         .args(args)
         .stdin(Stdio::null())
@@ -309,8 +317,10 @@ pub fn run(path: &Path, args: &[String], cancel: &AtomicBool, progress: &mut dyn
     let stderr = child.stderr.take().expect("piped");
     let (tx, rx) = std::sync::mpsc::channel::<f64>();
     let out_thread = std::thread::spawn(move || {
+        let mut best = 0.0f64;
         for line in BufReader::new(stdout).lines().map_while(|l| l.ok()) {
-            if let Some(s) = parse_progress(&line) {
+            if let Some(s) = parse_progress(&line, fps).filter(|s| *s > best) {
+                best = s;
                 let _ = tx.send(s);
             }
         }
@@ -372,10 +382,12 @@ mod tests {
 
     #[test]
     fn progress_lines() {
-        assert_eq!(parse_progress("out_time_us=1500000"), Some(1.5));
-        assert_eq!(parse_progress("out_time_ms=2000000"), Some(2.0));
-        assert_eq!(parse_progress("out_time_us=N/A"), None);
-        assert_eq!(parse_progress("frame=10"), None);
+        assert_eq!(parse_progress("out_time_us=1500000", None), Some(1.5));
+        assert_eq!(parse_progress("out_time_ms=2000000", Some(24.0)), Some(2.0));
+        assert_eq!(parse_progress("out_time_us=N/A", Some(24.0)), None);
+        assert_eq!(parse_progress("frame=10", None), None);
+        assert_eq!(parse_progress("frame=48", Some(24.0)), Some(2.0));
+        assert_eq!(parse_progress("frame=N/A", Some(24.0)), None);
     }
 
     #[test]
