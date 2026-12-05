@@ -590,12 +590,25 @@ pub fn author(episodes: &[PathBuf], out: &Path, opts: &AuthorOptions, cancel: &A
                 format!("Converting audio and subtitles of episode {} of {}", i + 1, episodes.len())
             };
             on(Progress::Phase(what));
-            let args = ffmpeg::prepare_args(ff.encoder, src, &temp, &info.plan, kbps, info.fps.unwrap_or(24.0));
             let started = std::time::Instant::now();
             let seconds = info.seconds.max(1.0);
-            let r = ffmpeg::run(&ff.path, &args, Some(info.fps.unwrap_or(24.0)), cancel, &mut |s| {
-                on(Progress::Fraction { done: done_before + (prep_share * (s / seconds).min(1.0)) as u64, total });
-            });
+            let fps = info.fps.unwrap_or(24.0);
+            // On NVIDIA, first with every step on the card; if FFmpeg cannot do that for this
+            // source, again with scaling on the CPU.
+            let cuda = ff.encoder == ffmpeg::Encoder::Nvenc && info.plan.reencodes_video();
+            let mut r = Err(String::new());
+            for gpu in if cuda { &[true, false][..] } else { &[false][..] } {
+                let args = ffmpeg::prepare_args(ff.encoder, src, &temp, &info.plan, kbps, fps, *gpu);
+                r = ffmpeg::run(&ff.path, &args, Some(fps), cancel, &mut |s| {
+                    on(Progress::Fraction { done: done_before + (prep_share * (s / seconds).min(1.0)) as u64, total });
+                });
+                match &r {
+                    Err(e) if *gpu && !cancel.load(Ordering::Relaxed) => {
+                        on(Progress::Log(format!("{name}: cannot keep the video on the graphics card ({e}); scaling on the CPU instead")));
+                    }
+                    _ => break,
+                }
+            }
             if let Err(e) = r {
                 let _ = fs::remove_file(&temp);
                 return Err(if cancel.load(Ordering::Relaxed) { AuthorError::Cancelled } else { AuthorError::Unsupported(e) });

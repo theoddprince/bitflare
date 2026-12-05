@@ -247,9 +247,17 @@ pub fn gop(fps: f64) -> u32 {
 }
 
 /// The whole FFmpeg command line (after the program name) that prepares `src` into `dst`.
-pub fn prepare_args(encoder: Encoder, src: &Path, dst: &Path, plan: &Plan, kbps: u32, fps: f64) -> Vec<String> {
+///
+/// With `cuda` (NVENC only), frames stay on the NVIDIA card from decoder to encoder: scaling and
+/// the 10-bit to 8-bit conversion run there too, about twice as fast as on the CPU for a 4K
+/// source. It fails when NVDEC cannot decode the source (10-bit H.264, for one); callers then
+/// run again without it.
+pub fn prepare_args(encoder: Encoder, src: &Path, dst: &Path, plan: &Plan, kbps: u32, fps: f64, cuda: bool) -> Vec<String> {
+    let cuda = cuda && encoder == Encoder::Nvenc && plan.reencodes_video();
     let mut a: Vec<String> = ["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1"].into_iter().map(String::from).collect();
-    if plan.reencodes_video() && encoder != Encoder::X264 {
+    if cuda {
+        a.extend(["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"].map(String::from));
+    } else if plan.reencodes_video() && encoder != Encoder::X264 {
         a.extend(["-hwaccel".into(), "auto".into()]);
     }
     a.extend(["-i".into(), src.display().to_string(), "-map".into(), "0:v:0".into()]);
@@ -266,10 +274,11 @@ pub fn prepare_args(encoder: Encoder, src: &Path, dst: &Path, plan: &Plan, kbps:
     a.extend(["-map_chapters".into(), "-1".into(), "-dn".into()]);
     match plan.video {
         Action::Reencode { scale } => {
-            let filter = if scale {
-                "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p"
-            } else {
-                "format=yuv420p"
+            let filter = match (scale, cuda) {
+                (true, false) => "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p",
+                (false, false) => "format=yuv420p",
+                (true, true) => "scale_cuda=1920:1080:force_original_aspect_ratio=decrease:format=yuv420p,pad_cuda=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1",
+                (false, true) => "scale_cuda=format=yuv420p",
             };
             a.extend(["-vf".into(), filter.into()]);
             a.extend(video_args(encoder, kbps, gop(fps)));
@@ -410,7 +419,7 @@ mod tests {
             audio: vec![Action::Copy, Action::ToAc3, Action::Drop],
             subtitles: vec![Action::Copy, Action::Drop, Action::ToText],
         };
-        let a = prepare_args(Encoder::Nvenc, Path::new("in.mkv"), Path::new("out.mkv"), &plan, 7_000, 23.976).join(" ");
+        let a = prepare_args(Encoder::Nvenc, Path::new("in.mkv"), Path::new("out.mkv"), &plan, 7_000, 23.976, false).join(" ");
         assert!(a.contains("-map 0:v:0 -map 0:a:0 -map 0:a:1 -map 0:s:0 -map 0:s:2 "), "{a}");
         assert!(!a.contains("0:a:2") && !a.contains("0:s:1"), "{a}");
         assert!(a.contains("-c:a:0 copy -c:a:1 ac3 -b:a:1 640k"), "{a}");
@@ -418,8 +427,14 @@ mod tests {
         assert!(a.contains("h264_nvenc") && a.contains("-vf format=yuv420p"), "{a}");
         assert!(a.ends_with("-f matroska out.mkv"), "{a}");
 
+        let gpu = prepare_args(Encoder::Nvenc, Path::new("in.mkv"), Path::new("out.mkv"), &Plan { video: Action::Reencode { scale: true }, ..plan.clone() }, 7_000, 24.0, true).join(" ");
+        assert!(gpu.contains("-hwaccel cuda -hwaccel_output_format cuda -i"), "{gpu}");
+        assert!(gpu.contains("-vf scale_cuda=1920:1080:force_original_aspect_ratio=decrease:format=yuv420p,pad_cuda="), "{gpu}");
+        let qsv = prepare_args(Encoder::Qsv, Path::new("in.mkv"), Path::new("out.mkv"), &plan, 7_000, 24.0, true).join(" ");
+        assert!(qsv.contains("-hwaccel auto") && !qsv.contains("cuda"), "{qsv}");
+
         let copy = Plan { video: Action::Copy, audio: vec![Action::ToAc3], subtitles: vec![] };
-        let a = prepare_args(Encoder::Nvenc, Path::new("in.mkv"), Path::new("out.mkv"), &copy, 7_000, 24.0).join(" ");
+        let a = prepare_args(Encoder::Nvenc, Path::new("in.mkv"), Path::new("out.mkv"), &copy, 7_000, 24.0, true).join(" ");
         assert!(a.contains("-c:v copy") && !a.contains("hwaccel") && !a.contains("nvenc"), "{a}");
         assert!(!copy.is_native() && copy.audio[0] == Action::ToAc3);
     }
