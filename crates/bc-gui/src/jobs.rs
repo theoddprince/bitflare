@@ -99,6 +99,20 @@ impl JobUi {
         self.push();
     }
 
+    /// Progress in units that are not bytes (Blu-ray authoring counts weighted milliseconds of
+    /// programme): percent, time elapsed and time left, estimated from the whole job so far.
+    fn timed(&mut self, done: u64, total: u64) {
+        self.view.fraction = if total == 0 { 0.0 } else { done as f32 / total as f32 };
+        let elapsed = self.started.elapsed().as_secs_f64();
+        let mut detail = format!("{:.0}%   ·   {} elapsed", self.view.fraction * 100.0, duration_text(elapsed as u64));
+        if elapsed > 10.0 && done > 0 && done < total {
+            let left = (total - done) as f64 * elapsed / done as f64;
+            detail.push_str(&format!("   ·   about {} left", duration_text(left as u64)));
+        }
+        self.view.detail = detail;
+        self.push();
+    }
+
     /// Progress for jobs that only know a fraction, such as erasing.
     fn fraction(&mut self, done: u64, total: u64) {
         self.view.fraction = if total == 0 { 0.0 } else { done as f32 / total as f32 };
@@ -811,7 +825,7 @@ pub fn run_bluray(
         job.log(format!("Authoring into {}", out.display()));
         let result = bc_video::author::author(&files, &out, &opts, &cancel, &mut |p| match p {
             bc_video::author::Progress::Phase(s) => job.phase(&s, 0),
-            bc_video::author::Progress::Fraction { done, total } => job.progress(done, total),
+            bc_video::author::Progress::Fraction { done, total } => job.timed(done, total),
             bc_video::author::Progress::Log(l) => job.log(l),
         });
         if let Err(e) = result {

@@ -16,7 +16,7 @@ Status: ✅ done · 🚧 in progress · ⏳ not started
 | 6 | [Copy Disc](#m6-copy-disc) | 0.7.0 | ✅ |
 | 7 | [macOS drive support](#m7-macos-drive-support) | 0.8.0 | ✅ (untested on a Mac) |
 | 8 | [Installers and 1.0](#m8-installers-and-10) | 0.9.0 | ✅ (1.0 after hardware testing) |
-| 9 | [Blu-ray Video](#m9-blu-ray-video) | 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.12.1 | ✅ |
+| 9 | [Blu-ray Video](#m9-blu-ray-video) | 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.12.1, 0.12.2 | ✅ |
 
 ---
 
@@ -197,6 +197,12 @@ USB stick, which the Sony plays; FAT32 sticks are refused before any conversion.
 reports no output time when subtitle streams are copied; progress now counts frames instead.
 NVENC was never chosen on an RTX 4070 Ti SUPER (driver 616.92), which rejects `-refs` next to
 `-level`; without `-refs` the encode still meets level 4.1 with 4 reference frames.
+
+0.12.2: with NVENC, a 4K source is now decoded, scaled to 1080p and converted to 8-bit on the
+NVIDIA card (`scale_cuda`, `pad_cuda`), about twice as fast as scaling on the CPU (175 against
+82 fps on a 4K HEVC 10-bit movie); sources NVDEC cannot decode, such as 10-bit H.264, are
+redone with CPU scaling. The progress window no longer shows authoring progress as megabytes:
+it shows percent, time elapsed and time left.
 
 ## Before 1.0: hardware test checklist
 
