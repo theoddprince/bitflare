@@ -16,7 +16,7 @@ Status: ✅ done · 🚧 in progress · ⏳ not started
 | 6 | [Copy Disc](#m6-copy-disc) | 0.7.0 | ✅ |
 | 7 | [macOS drive support](#m7-macos-drive-support) | 0.8.0 | ✅ (untested on a Mac) |
 | 8 | [Installers and 1.0](#m8-installers-and-10) | 0.9.0 | ✅ (1.0 after hardware testing) |
-| 9 | [Blu-ray Video](#m9-blu-ray-video) | 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.12.1, 0.12.2 | ✅ |
+| 9 | [Blu-ray Video](#m9-blu-ray-video) | 0.10.0, 0.11.0, 0.11.1, 0.12.0, 0.12.1, 0.12.2, 0.12.3 | ✅ |
 
 ---
 
@@ -203,6 +203,14 @@ NVIDIA card (`scale_cuda`, `pad_cuda`), about twice as fast as scaling on the CP
 82 fps on a 4K HEVC 10-bit movie); sources NVDEC cannot decode, such as 10-bit H.264, are
 redone with CPU scaling. The progress window no longer shows authoring progress as megabytes:
 it shows percent, time elapsed and time left.
+
+0.12.3: a BD-R burn failed at 83% because the drive (a slim BU40N at 4x) left one WRITE
+unanswered for over 60 s and Windows aborted it ("semaphore timeout", error 121). A WRITE may
+now take 5 minutes, and the error explains it is the drive or the disc and what to try. A
+failed or cancelled Blu-ray burn no longer throws the converted video away: it is kept, the
+progress window offers Burn Again, and the next burn of the same episodes and options skips
+converting. It is deleted after a successful burn, when the episodes are cleared, and when
+Bitflare closes.
 
 ## Before 1.0: hardware test checklist
 

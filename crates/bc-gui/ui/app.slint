@@ -162,6 +162,7 @@ export component AppWindow inherits Window {
     in property <bool> job-is-burn;
     in property <bool> job-is-erase;
     in property <bool> job-can-eject;
+    in property <bool> job-can-retry;
     in property <string> job-title;
     in property <string> job-phase;
     in property <float> job-fraction;
@@ -185,6 +186,7 @@ export component AppWindow inherits Window {
     callback save-image();
     callback cancel-job();
     callback close-job();
+    callback retry-job();
     callback eject-after-job();
     callback copy-log();
     callback copy-changed();
@@ -2113,6 +2115,13 @@ export component AppWindow inherits Window {
                         icon: @image-url("icons/eject.svg");
                         clicked => {
                             root.eject-after-job();
+                        }
+                    }
+                    if !root.job-running && !root.job-ok && root.job-can-retry: Button {
+                        text: "Burn Again";
+                        icon: @image-url("icons/flame.svg");
+                        clicked => {
+                            root.retry-job();
                         }
                     }
                     if !root.job-running: Button {

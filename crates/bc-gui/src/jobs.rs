@@ -120,6 +120,11 @@ impl JobUi {
         self.push();
     }
 
+    /// Offers "Burn Again" when the job ends.
+    fn allow_retry(&self) {
+        let _ = self.weak.upgrade_in_event_loop(|ui| ui.set_job_can_retry(true));
+    }
+
     fn finish(self, ok: bool, message: String, can_eject: bool) {
         let state = self.state.clone();
         let elapsed = duration_text(self.started.elapsed().as_secs());
@@ -150,6 +155,7 @@ pub fn begin(ui: &AppWindow, state: &Shared, title: &str, is_burn: bool) -> Arc<
     }
     ui.set_job_is_burn(is_burn);
     ui.set_job_is_erase(false);
+    ui.set_job_can_retry(false);
     ui.set_job_copy_feedback("".into());
     set_busy(ui, state, true, title);
     ui.set_job_title(title.into());
@@ -712,6 +718,46 @@ pub enum BlurayTarget {
     Burn { dev: DevicePath, settings: BurnSettings },
 }
 
+/// A Blu-ray authored for burning, kept after a failed burn so the next attempt does not
+/// convert the video again.
+pub struct AuthoredBluray {
+    pub dir: PathBuf,
+    /// What it was made from: see [`bluray_key`].
+    key: String,
+}
+
+const BURN_STAGING_PREFIX: &str = "bitflare-bluray-";
+
+/// Identifies the episodes and options a Blu-ray was authored from: the files (path, size and
+/// modification time) and every option, so a changed file or setting means converting again.
+fn bluray_key(files: &[PathBuf], opts: &bc_video::author::AuthorOptions) -> String {
+    let mut key = format!("{opts:?}");
+    for f in files {
+        let meta = std::fs::metadata(f).ok();
+        let modified = meta.as_ref().and_then(|m| m.modified().ok());
+        key.push_str(&format!("|{}:{:?}:{:?}", f.display(), meta.map(|m| m.len()), modified));
+    }
+    key
+}
+
+/// Deletes the kept Blu-ray, if any (episodes cleared, app closing).
+pub fn discard_authored(state: &Shared) {
+    if let Some(a) = state.lock().unwrap().bd_authored.take() {
+        let _ = std::fs::remove_dir_all(a.dir);
+    }
+}
+
+/// Deletes Blu-ray folders a previous run left in the temporary folder (it was closed or
+/// crashed while one was kept).
+pub fn remove_stale_bluray_staging() {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return };
+    for e in entries.flatten() {
+        if e.file_name().to_string_lossy().starts_with(BURN_STAGING_PREFIX) && e.path().is_dir() {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
 /// A file or folder name made from a disc title: letters, digits, spaces and hyphens.
 pub fn name_from_title(title: &str, fallback: &str) -> String {
     let name: String = title.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
@@ -788,55 +834,77 @@ pub fn run_bluray(
     target: BlurayTarget,
 ) {
     std::thread::spawn(move || {
-        let mut job = JobUi::new(weak, state);
+        let mut job = JobUi::new(weak, state.clone());
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        // A burn reuses the Blu-ray kept from a failed attempt when it was made from the same
+        // episodes and options; anything else kept is out of date and goes.
+        let key = matches!(target, BlurayTarget::Burn { .. }).then(|| bluray_key(&files, &opts));
+        let reused = if key.is_none() {
+            None
+        } else {
+            let mut st = state.lock().unwrap();
+            match st.bd_authored.take() {
+                Some(a) if key.as_ref() == Some(&a.key) && a.dir.join("BDMV").is_dir() => Some(a.dir),
+                Some(a) => {
+                    let _ = std::fs::remove_dir_all(a.dir);
+                    None
+                }
+                None => None,
+            }
+        };
         let (out, staging) = match &target {
             BlurayTarget::Folder(p) => (p.clone(), false),
             BlurayTarget::Usb(dir) => (dir.join(format!(".bitflare-usb-{stamp}")), true),
-            BlurayTarget::Burn { .. } => (std::env::temp_dir().join(format!("bitflare-bluray-{stamp}")), true),
+            BlurayTarget::Burn { .. } => {
+                (reused.clone().unwrap_or_else(|| std::env::temp_dir().join(format!("{BURN_STAGING_PREFIX}{stamp}"))), true)
+            }
         };
         let cleanup = |out: &PathBuf| {
             if staging {
                 let _ = std::fs::remove_dir_all(out);
             }
         };
-        let mut opts = opts;
-        let needs_ffmpeg = files.iter().any(|f| bc_video::author::analyze(f).is_ok_and(|i| !i.plan.is_native()));
-        if needs_ffmpeg {
-            let path = match bc_video::ffmpeg::find() {
-                Some(p) => p,
-                None => {
-                    job.phase("Downloading FFmpeg", 0);
-                    job.log("Some episodes need converting (for example HEVC video to H.264); downloading FFmpeg once.");
-                    match bc_video::ffmpeg::download(&cancel, &mut |d, t| job.progress(d, t)) {
-                        Ok(p) => p,
-                        Err(e) => {
-                            cleanup(&out);
-                            return job.finish(false, format!("Could not get FFmpeg: {e}"), false);
+        if reused.is_some() {
+            job.log(format!("Using the Blu-ray converted for the last attempt: {}", out.display()));
+        } else {
+            let mut opts = opts.clone();
+            let needs_ffmpeg = files.iter().any(|f| bc_video::author::analyze(f).is_ok_and(|i| !i.plan.is_native()));
+            if needs_ffmpeg {
+                let path = match bc_video::ffmpeg::find() {
+                    Some(p) => p,
+                    None => {
+                        job.phase("Downloading FFmpeg", 0);
+                        job.log("Some episodes need converting (for example HEVC video to H.264); downloading FFmpeg once.");
+                        match bc_video::ffmpeg::download(&cancel, &mut |d, t| job.progress(d, t)) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                cleanup(&out);
+                                return job.finish(false, format!("Could not get FFmpeg: {e}"), false);
+                            }
                         }
                     }
-                }
-            };
-            job.phase("Checking the video encoder", 0);
-            let encoder = bc_video::ffmpeg::detect_encoder(&path);
-            job.log(format!("FFmpeg: {} ({})", path.display(), encoder.label()));
-            opts.ffmpeg = Some(bc_video::ffmpeg::Ffmpeg { path, encoder });
-        }
-        job.log(format!("Authoring into {}", out.display()));
-        let result = bc_video::author::author(&files, &out, &opts, &cancel, &mut |p| match p {
-            bc_video::author::Progress::Phase(s) => job.phase(&s, 0),
-            bc_video::author::Progress::Fraction { done, total } => job.timed(done, total),
-            bc_video::author::Progress::Log(l) => job.log(l),
-        });
-        if let Err(e) = result {
-            cleanup(&out);
-            return match e {
-                bc_video::author::AuthorError::Cancelled => job.finish(false, "Cancelled; nothing was written to a disc.".into(), false),
-                e => {
-                    job.log(format!("Error: {e}"));
-                    job.finish(false, e.to_string(), false)
-                }
-            };
+                };
+                job.phase("Checking the video encoder", 0);
+                let encoder = bc_video::ffmpeg::detect_encoder(&path);
+                job.log(format!("FFmpeg: {} ({})", path.display(), encoder.label()));
+                opts.ffmpeg = Some(bc_video::ffmpeg::Ffmpeg { path, encoder });
+            }
+            job.log(format!("Authoring into {}", out.display()));
+            let result = bc_video::author::author(&files, &out, &opts, &cancel, &mut |p| match p {
+                bc_video::author::Progress::Phase(s) => job.phase(&s, 0),
+                bc_video::author::Progress::Fraction { done, total } => job.timed(done, total),
+                bc_video::author::Progress::Log(l) => job.log(l),
+            });
+            if let Err(e) = result {
+                cleanup(&out);
+                return match e {
+                    bc_video::author::AuthorError::Cancelled => job.finish(false, "Cancelled; nothing was written to a disc.".into(), false),
+                    e => {
+                        job.log(format!("Error: {e}"));
+                        job.finish(false, e.to_string(), false)
+                    }
+                };
+            }
         }
         let (dev, settings) = match target {
             BlurayTarget::Folder(_) => {
@@ -867,6 +935,13 @@ pub fn run_bluray(
             }
             BlurayTarget::Burn { dev, settings } => (dev, settings),
         };
+        // From here on the converted Blu-ray is kept unless the disc is burned: another attempt
+        // (a new disc, a lower speed) then starts at once.
+        let keep = |job: &JobUi| {
+            state.lock().unwrap().bd_authored = Some(AuthoredBluray { dir: out.clone(), key: key.clone().unwrap_or_default() });
+            job.allow_retry();
+        };
+        const KEPT: &str = " The converted Blu-ray is kept: insert a new disc and press Burn Again, or Burn Blu-ray later, to burn it without converting again.";
         job.phase("Building the disc file system", 0);
         let label: String = opts.title.chars().filter(|c| !c.is_control()).take(30).collect();
         let label = if label.trim().is_empty() { "BLURAY".to_string() } else { label };
@@ -881,8 +956,8 @@ pub fn run_bluray(
         let mut drive = match bc_drive::Drive::open(&dev.path) {
             Ok(d) => d,
             Err(e) => {
-                cleanup(&out);
-                return job.finish(false, format!("Cannot open drive {}: {e}", dev.label), false);
+                keep(&job);
+                return job.finish(false, format!("Cannot open drive {}: {e}.{KEPT}", dev.label), false);
             }
         };
         let mut writing_started = false;
@@ -895,16 +970,20 @@ pub fn run_bluray(
             Event::Log(l) => job.log(l),
         });
         drop(drive);
-        cleanup(&out);
         match result {
-            Ok(()) => job.finish(true, "Blu-ray burned and verified. It is ready for your player.".into(), true),
+            Ok(()) => {
+                cleanup(&out);
+                job.finish(true, "Blu-ray burned and verified. It is ready for your player.".into(), true)
+            }
             Err(BurnError::Cancelled) => {
+                keep(&job);
                 let msg = if writing_started { "Burning was cancelled. The disc is incomplete." } else { "Cancelled before anything was written." };
-                job.finish(false, msg.into(), false);
+                job.finish(false, format!("{msg}{KEPT}"), false);
             }
             Err(e) => {
                 job.log(format!("Error: {e}"));
-                job.finish(false, e.to_string(), false);
+                keep(&job);
+                job.finish(false, format!("{e}{KEPT}"), false);
             }
         }
     });

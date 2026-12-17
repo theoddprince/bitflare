@@ -31,6 +31,10 @@ use bc_scsi::{DataDir, DriveTransport, STATUS_GOOD, ScsiError, Sense, sense};
 pub(crate) const BLOCKS_PER_CMD: usize = 32;
 const CHUNK: usize = BLOCKS_PER_CMD * SECTOR as usize;
 pub(crate) const LONG_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// How long one WRITE may take. Drives can stall for a long time on a hard part of the disc
+/// (write retries, laser recalibration) and recover; once the operating system gives up on a
+/// command it resets the drive and a write-once disc cannot be continued.
+pub(crate) const WRITE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum BurnError {
@@ -42,7 +46,7 @@ pub enum BurnError {
     Scsi(#[from] ScsiError),
     #[error("could not read source files: {0}")]
     Io(#[from] std::io::Error),
-    #[error("write failed at sector {lba}: {source}")]
+    #[error("write failed at sector {lba}: {source}{}", write_hint(.source))]
     Write { lba: u32, source: ScsiError },
     #[error("verification failed: sector {0} on the disc does not match the source")]
     VerifyMismatch(u64),
@@ -57,6 +61,15 @@ pub enum BurnError {
 }
 
 pub type Result<T> = std::result::Result<T, BurnError>;
+
+/// Advice for a write the drive never answered.
+fn write_hint(e: &ScsiError) -> &'static str {
+    if e.is_timeout() {
+        ". The drive stopped responding while writing this part of the disc, usually because of the disc or the write speed, not the files. Try a lower speed (2x for BD-R), discs of another brand, and if the drive is on USB, connect it directly to the computer."
+    } else {
+        ""
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -585,7 +598,7 @@ fn write_track(
                 &cdb::write_10(lba, blocks),
                 DataDir::Out,
                 &mut buf,
-                Duration::from_secs(60),
+                WRITE_TIMEOUT,
                 Duration::from_secs(120),
             )
             .map_err(|source| BurnError::Write { lba, source })?;
@@ -654,6 +667,15 @@ mod tests {
     use super::*;
     use bc_scsi::cdb::op;
     use bc_scsi::mock::{MockTransport, Reply};
+
+    #[test]
+    fn a_write_the_drive_never_answered_explains_what_to_try() {
+        let timeout = std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out");
+        let e = BurnError::Write { lba: 9_617_888, source: ScsiError::Io(timeout) };
+        assert!(e.to_string().contains("lower speed"), "{e}");
+        let other = BurnError::Write { lba: 1, source: ScsiError::Status(0x08) };
+        assert_eq!(other.to_string(), "write failed at sector 1: SCSI status 0x08");
+    }
 
     fn blank_bd_r() -> MockTransport {
         let mut config = vec![0, 0, 0, 12, 0, 0, 0x00, 0x41];
