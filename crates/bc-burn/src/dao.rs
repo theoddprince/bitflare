@@ -13,7 +13,7 @@ use bc_fs::cd::{CdLayout, CdTrack, RawChunk, TrackKind};
 use bc_scsi::DataDir;
 use bc_scsi::cdb;
 
-use crate::{BurnError, Event, LONG_TIMEOUT, Phase, Result, run_patiently, wait_ready};
+use crate::{BurnError, Event, LONG_TIMEOUT, WRITE_TIMEOUT, Phase, Result, run_patiently, wait_ready};
 
 #[derive(Debug, Clone, Copy)]
 pub struct DaoSettings {
@@ -200,7 +200,7 @@ fn write_layout(
                 &cdb::write_10(at, n as u16),
                 DataDir::Out,
                 &mut buf[..n * size],
-                Duration::from_secs(60),
+                WRITE_TIMEOUT,
                 Duration::from_secs(120),
             )
             .map_err(|source| BurnError::Write { lba: at, source })?;

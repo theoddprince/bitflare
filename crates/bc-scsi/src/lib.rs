@@ -56,6 +56,15 @@ impl ScsiError {
             _ => None,
         }
     }
+
+    /// The operating system gave up waiting for the drive to answer the command
+    /// (on Windows "The semaphore timeout period has expired", error 121).
+    pub fn is_timeout(&self) -> bool {
+        match self {
+            ScsiError::Io(e) => e.kind() == std::io::ErrorKind::TimedOut || (cfg!(windows) && e.raw_os_error() == Some(121)),
+            _ => false,
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, ScsiError>;

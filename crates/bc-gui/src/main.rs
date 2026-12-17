@@ -102,6 +102,8 @@ struct AppState {
     erase_plan: Option<bc_burn::erase::ErasePlan>,
     /// The inserted write-once disc holds a session and can take another.
     open_session: bool,
+    /// The Blu-ray converted for a burn that failed, kept for the next attempt.
+    bd_authored: Option<jobs::AuthoredBluray>,
 }
 
 type Shared = Arc<Mutex<AppState>>;
@@ -1185,6 +1187,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 st.bd_files.clear();
                 st.bd_langs.clear();
             }
+            let s2 = s.clone();
+            std::thread::spawn(move || jobs::discard_authored(&s2));
             update_data_view(&ui, &s);
         });
     }
@@ -1581,6 +1585,15 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let (w, s) = (ui.as_weak(), state.clone());
+        ui.on_retry_job(move || {
+            if let Some(ui) = w.upgrade() {
+                ui.set_job_visible(false);
+                open_burn_dialog(&ui, &s, BurnKind::Bluray);
+            }
+        });
+    }
+    {
+        let (w, s) = (ui.as_weak(), state.clone());
         ui.on_eject_after_job(move || {
             if let Some(ui) = w.upgrade() {
                 ui.set_job_visible(false);
@@ -1616,12 +1629,14 @@ fn main() -> Result<(), slint::PlatformError> {
 
     update_data_view(&ui, &state);
     refresh_drives(ui.as_weak(), state.clone());
+    std::thread::spawn(jobs::remove_stale_bluray_staging);
 
     // Files and folders passed on the command line ("Open with", dropping onto the exe)
     // start the compilation.
     let startup: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).filter(|p| p.exists()).collect();
     add_paths(ui.as_weak(), state.clone(), startup);
     let result = ui.run();
+    jobs::discard_authored(&state);
 
     let st = state.lock().unwrap();
     let saved = settings::Settings {
